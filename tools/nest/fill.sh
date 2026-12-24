@@ -1,0 +1,1 @@
+printf '\033[?25l'; c=$(tput cols); r=$(tput lines); python3 -c "import sys;c,r=int(sys.argv[1]),int(sys.argv[2]);t='agent files.move holiday-01.jpg to Pictures, done, 9 files moved, nothing skipped, undo with files.undo ';print(chr(10)*(r-16)+(t*99)[:c*15],end='',flush=True)" $c $r; sleep 100

@@ -1,0 +1,393 @@
+//! Holds the state, runs actions, answers the socket, and keeps the drawing side alive.
+use crate::{actions::{self, Risk}, apps, audio, bus, clip, config, hypr::Hypr, polkit::{self, Gate}, util::*};
+use serde_json::{json, Map, Value};
+use std::{collections::{HashMap, VecDeque}, io::{Read, Write}, os::{fd::AsRawFd, unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}, process::CommandExt}},
+    process::{Child, Command, Stdio}, sync::mpsc::{channel, Receiver, Sender}, time::{Duration, Instant, SystemTime}};
+
+pub enum Msg { Set(&'static str, Value), Done(u64, Result<Value, String>), Gate(Gate), GateGone(String), Tried(u64, Result<(), String>) }
+#[derive(Clone)]
+pub struct Link(Sender<Msg>, Wake);
+impl Link { pub fn send(&self, m: Msg) { let _ = self.0.send(m); self.1.wake(); } }
+
+struct Client { s: UnixStream, buf: Vec<u8>, out: Vec<u8>, sub: bool, dead: bool }
+/// A question on screen. `run` is the action that starts if the answer is yes; without it the answer itself is the result.
+struct Ask { id: u64, token: u64, text: String, options: Vec<String>, run: Option<(String, Value)>, until: Instant }
+/// A program that waits for a password. The first in line is on screen, and its minute only starts then.
+struct Lock { id: u64, gate: Gate, note: String, busy: bool, tries: u32, until: Option<(Instant, u64)> }
+const MINUTE: Duration = Duration::from_secs(60);
+struct Daemon {
+    state: Map<String, Value>, hypr: Option<Hypr>, clients: HashMap<u64, Client>, waiting: HashMap<u64, (u64, Value)>, next: u64, asks: Vec<Ask>,
+    audio: (Sender<audio::Cmd>, Wake), bus: (Sender<(u64, bus::Cmd)>, Wake), log: Option<std::fs::File>, cpu: (u64, u64), locks: VecDeque<Lock>, link: Link,
+}
+const LIMIT: usize = 1 << 20;
+
+/// Memory, swap and processor use. Only read when somebody asks.
+pub fn system(prev: &mut (u64, u64)) -> Value {
+    let m = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let g = |k: &str| m.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix(':')?.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(0.0);
+    let used = |total: f64, free: f64| if total > 0.0 { ((total - free) / total * 100.0).round() as i64 } else { 0 };
+    let s = std::fs::read_to_string("/proc/stat").unwrap_or_default();
+    let v: Vec<u64> = s.lines().next().unwrap_or("").split_whitespace().skip(1).take(8).filter_map(|x| x.parse().ok()).collect();
+    let (all, idle) = (v.iter().sum::<u64>(), v.get(3).unwrap_or(&0) + v.get(4).unwrap_or(&0));
+    let (da, di) = (all.saturating_sub(prev.0), idle.saturating_sub(prev.1));
+    *prev = (all, idle);
+    json!({ "memory": used(g("MemTotal"), g("MemAvailable")), "swap": used(g("SwapTotal"), g("SwapFree")), "cpu": if da > 0 { (100.0 * (da - di.min(da)) as f64 / da as f64).round() as i64 } else { 0 } })
+}
+
+/// Starts a helper that must not become a zombie or hold our descriptors.
+fn spawn(cmd: &str, args: &[&str]) -> Result<Value, String> {
+    let mut c = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("{cmd}: {e}"))?;
+    std::thread::spawn(move || c.wait());
+    Ok(json!(true))
+}
+
+impl Daemon {
+    fn set(&mut self, key: &str, v: Value) {
+        if self.state.get(key) == Some(&v) { return; }
+        self.cast(&json!({ "event": "change", "key": key, "value": v }));
+        self.state.insert(key.into(), v);
+    }
+    fn cast(&mut self, v: &Value) { let l = format!("{v}\n"); for c in self.clients.values_mut().filter(|c| c.sub) { c.put(&l); } }
+    fn refresh(&mut self) { if let Some((d, w)) = self.hypr.as_ref().map(Hypr::read) { self.set("desktop", d); self.set("windows", w); } }
+    fn show_asks(&mut self) { let v = json!(self.asks.iter().map(|a| json!({ "id": a.id, "text": a.text, "options": a.options, "approval": a.run.is_some() })).collect::<Vec<_>>()); self.set("asks", v); }
+    fn show_lock(&mut self) {
+        let v = self.locks.front_mut().map_or(Value::Null, |l| {
+            // The clock time is for the countdown at the dot.
+            let end = l.until.get_or_insert_with(|| (Instant::now() + MINUTE, SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs() + MINUTE.as_secs())).1;
+            json!({ "id": l.id, "text": l.gate.text, "user": l.gate.user, "other": l.gate.other, "program": l.gate.program, "note": l.note, "busy": l.busy, "until": end })
+        });
+        self.set("unlock", v);
+    }
+    /// The question is over: answered, refused, out of time, or no longer wanted.
+    fn end_lock(&mut self, i: usize, r: Result<(), &str>) {
+        let Some(l) = self.locks.remove(i) else { return };
+        self.write_log("person", "password", &json!({ "for": l.gate.text }), &r.map(|_| Value::Null).map_err(String::from));
+        let _ = self.bus.0.send((0, bus::Cmd::Gate(l.gate.cookie, r.is_ok())));
+        self.bus.1.wake();
+        self.show_lock();
+    }
+    /// Passwords come in here and nowhere else. This is not an action, so agents never see it and nothing writes it down.
+    fn unlock(&mut self, id: &Value, password: Option<&str>) -> Result<Value, String> {
+        let l = self.locks.front_mut().filter(|l| *id == l.id).ok_or("that question is gone")?;
+        let Some(p) = password.map(String::from) else { self.end_lock(0, Err("the person said no")); return Ok(json!(true)) };
+        if l.busy { return Err("still checking the last one".into()); }
+        (l.busy, l.until, l.tries) = (true, None, l.tries + 1);
+        let (g, id, link) = (l.gate.clone(), l.id, self.link.clone());
+        std::thread::Builder::new().stack_size(256 * 1024).spawn(move || link.send(Msg::Tried(id, polkit::check(&g, &p)))).map_err(|e| e.to_string())?;
+        self.show_lock();
+        Ok(json!(true))
+    }
+    fn reload(&mut self) {
+        match config::load() {
+            Ok(c) => { self.set("config", c); self.set("config_error", Value::Null); }
+            Err(e) => { eprintln!("sui: {}: {e}. Keeping the last good settings.", config::path().display()); self.set("config_error", json!(e)); if !self.state.contains_key("config") { self.set("config", config::defaults()); } }
+        }
+    }
+    fn write_log(&mut self, who: &str, action: &str, args: &Value, r: &Result<Value, String>) {
+        let t = unsafe { let mut tm = std::mem::zeroed(); libc::localtime_r(&libc::time(std::ptr::null_mut()), &mut tm); tm };
+        let line = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}  {who:<7} {action} {}  {}\n", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, actions::shown(args), match r { Ok(_) => "ok".into(), Err(e) => format!("failed: {e}") });
+        let p = state_dir().join("actions.log");
+        // One old file is kept, so the log can never fill the disk.
+        if self.log.as_ref().is_some_and(|f| f.metadata().is_ok_and(|m| m.len() > LIMIT as u64)) { let _ = std::fs::rename(&p, state_dir().join("actions.old.log")); self.log = None; }
+        if self.log.is_none() { let _ = std::fs::create_dir_all(state_dir()); self.log = std::fs::OpenOptions::new().create(true).append(true).open(&p).ok(); }
+        if let Some(f) = &mut self.log { let _ = f.write_all(line.as_bytes()); }
+    }
+    fn answer(&mut self, client: u64, id: &Value, r: Result<Value, String>) {
+        let v = match r { Ok(v) => json!({ "id": id, "ok": v }), Err(e) => json!({ "id": id, "error": e }) };
+        if let Some(c) = self.clients.get_mut(&client) { c.put(&format!("{v}\n")); }
+    }
+    fn finish(&mut self, token: u64, r: Result<Value, String>) { if let Some((c, id)) = self.waiting.remove(&token) { self.answer(c, &id, r); } }
+
+    /// What an approval question should say. Names come from programs, so they are shown as quotes.
+    fn question(&self, a: &actions::Action, args: &Value) -> String {
+        let mut s = format!("An agent wants to: {}", a.title.to_lowercase());
+        if let Some(w) = args["address"].as_str().and_then(|x| self.state.get("windows")?.as_array()?.iter().find(|w| w["address"] == x)) { s += &format!(" “{}”", w["title"].as_str().unwrap_or("").chars().take(60).collect::<String>()); }
+        else if args.as_object().is_some_and(|m| !m.is_empty()) { s += &format!(" ({})", actions::shown(args).as_object().unwrap().iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(", ").chars().take(90).collect::<String>()); }
+        s + ". Is that OK?"
+    }
+    /// `None` means the answer comes later.
+    fn call(&mut self, token: u64, id: &str, args: &Value, who: &str) -> Option<Result<Value, String>> {
+        let Some(a) = actions::find(id) else { return Some(Err(format!("no action called \"{id}\""))) };
+        if let Err(e) = a.check(args) { return Some(Err(e)); }
+        if who == "agent" && id == "dot.answer" { return Some(Err("only the person at the screen can answer".into())); }
+        if who == "agent" && a.risk == Risk::Destructive {
+            if self.asks.len() >= 3 { return Some(Err("too many open questions".into())); }
+            if !self.clients.values().any(|c| c.sub) { return Some(Err("nobody can approve this, because the dot is not running".into())); }
+            let text = self.question(a, args);
+            self.asks.push(Ask { id: token, token, text, options: vec![], run: Some((id.into(), args.clone())), until: Instant::now() + Duration::from_secs(60) });
+            self.show_asks();
+            return None;
+        }
+        let r = self.act(token, id, args);
+        if a.risk != Risk::Read && !id.starts_with("dot.") { self.write_log(who, id, args, r.as_ref().unwrap_or(&Ok(Value::Null))); }
+        r
+    }
+    fn act(&mut self, token: u64, id: &str, args: &Value) -> Option<Result<Value, String>> {
+        let (n, t, on) = (|k: &str| args[k].as_f64().unwrap_or(0.0), |k: &str| args[k].as_str().unwrap_or("").to_string(), args["on"].as_bool());
+        let audio = |c| { let _ = self.audio.0.send(c); self.audio.1.wake(); None };
+        let bus = |c| { let _ = self.bus.0.send((token, c)); self.bus.1.wake(); None };
+        let who = args["player"].as_str().map(String::from);
+        use bus::Cmd::*;
+        match id {
+            "audio.set_volume" => return audio(audio::Cmd::Set(token, n("level").round())),
+            "audio.change_volume" => return audio(audio::Cmd::Change(token, n("by").round())),
+            "audio.set_mute" => return audio(audio::Cmd::Mute(token, on)),
+            "media.toggle" => return bus(Media("PlayPause", who)),
+            "media.next" => return bus(Media("Next", who)),
+            "media.previous" => return bus(Media("Previous", who)),
+            "media.seek" => return bus(Seek(n("position"), who)),
+            "media.list" => return bus(Players),
+            "clipboard.list" => { bus::slow(&self.link, token, clip::list); return None; }
+            "clipboard.copy" => { let i = n("id") as u64; bus::slow(&self.link, token, move || clip::copy(i)); return None; }
+            "clipboard.delete" => { let i = n("id") as u64; bus::slow(&self.link, token, move || clip::delete(i)); return None; }
+            "network.set_wifi" => return bus(Wifi(on == Some(true))),
+            "bluetooth.set_power" => return bus(Bluetooth(on == Some(true))),
+            "network.list" => return bus(Networks(args["find"] == true)),
+            "network.connect" => return bus(Join(t("name"), args["password"].as_str().map(String::from))),
+            "network.disconnect" => return bus(Leave),
+            "bluetooth.list" => return bus(Devices(args["find"] == true)),
+            "bluetooth.connect" => return bus(Pair(t("address"), true)),
+            "bluetooth.disconnect" => return bus(Pair(t("address"), false)),
+            "notification.close" => return bus(Close(n("id") as u32)),
+            "notification.clear" => return bus(Clear),
+            "notification.act" => return bus(Act(n("id") as u32, t("key"))),
+            "tray.activate" => return bus(Tray(t("item"))),
+            "tray.menu" => return bus(Menu(t("item"))),
+            "tray.click" => return bus(Click(t("item"), n("id") as i32)),
+            "dot.pick" => {
+                let l = args["options"].as_array().unwrap().iter().take(1000).map(|v| v.as_str().unwrap_or("").to_string()).collect();
+                self.asks.push(Ask { id: token, token, text: t("prompt"), options: l, run: None, until: Instant::now() + Duration::from_secs(300) });
+                self.show_asks();
+                return None;
+            }
+            "dot.answer" => {
+                let Some(i) = self.asks.iter().position(|a| a.id as f64 == n("id")) else { return Some(Err("that question is gone".into())) };
+                let (a, choice) = (self.asks.remove(i), n("choice"));
+                self.show_asks();
+                self.settle(a, choice as i64);
+                return Some(Ok(json!(true)));
+            }
+            "theme.set_dark" => {
+                let r = spawn("gsettings", &["set", "org.gnome.desktop.interface", "color-scheme", if on == Some(true) { "prefer-dark" } else { "prefer-light" }]);
+                if r.is_ok() { self.set("theme", json!({ "dark": on })); }
+                return Some(r);
+            }
+            "dot.open" => {
+                let what = t("what");
+                if !["wifi", "bluetooth", "messages", "media", "calendar", "clipboard", "volume"].contains(&&*what) { return Some(Err(format!("there is no fan called \"{what}\""))); }
+                self.cast(&json!({ "event": "dot", "do": "open", "what": what }));
+                return Some(Ok(json!(true)));
+            }
+            "dot.toggle" | "dot.close" => { self.cast(&json!({ "event": "dot", "do": &id[4..] })); return Some(Ok(json!(true))); }
+            _ => {}
+        }
+        let desk = || self.hypr.as_ref().ok_or("Hyprland is not running".to_string());
+        let conf = |k: &str| self.state["config"][k].as_str().unwrap_or("").to_string();
+        Some((|| match id {
+            "workspace.go" => desk()?.go(n("number") as i64, &self.state["desktop"]),
+            "window.focus" => desk()?.focus(&t("address")),
+            "window.close" => desk()?.close(&t("address")),
+            "app.list" => Ok(json!(apps::list().iter().map(|a| json!({ "id": a.id, "name": a.name })).collect::<Vec<_>>())),
+            "app.launch" => desk()?.exec(&apps::launch_command(&t("id"), &conf("terminal"))?),
+            "web.search" => {
+                let q: String = t("query").bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+                spawn("xdg-open", &[&format!("{}{q}", conf("search"))])
+            }
+            "screen.capture" => spawn("sh", &["-c", "a=$(slurp) && grim -g \"$a\" - | wl-copy -t image/png"]),
+            "system.lock" => spawn("sh", &["-c", "pidof hyprlock || exec hyprlock"]),
+            "system.sleep" => spawn("systemctl", &["suspend"]),
+            "system.log_out" => desk()?.exit(),
+            "system.restart" => spawn("systemctl", &["reboot"]),
+            "system.shut_down" => spawn("systemctl", &["poweroff"]),
+            _ => Err("not built yet".into()),
+        })())
+    }
+    fn settle(&mut self, a: Ask, choice: i64) {
+        let r = match a.run {
+            None => match a.options.get(choice as usize) { Some(o) if choice >= 0 => Ok(json!({ "index": choice, "choice": o })), _ => Err("nothing was chosen".into()) },
+            Some((id, args)) if choice == 1 => { let r = self.act(a.token, &id, &args); self.write_log("agent", &id, &args, r.as_ref().unwrap_or(&Ok(Value::Null))); match r { Some(r) => r, None => return } }
+            Some((id, args)) => { let r = Err("the person said no".to_string()); self.write_log("agent", &id, &args, &r); r }
+        };
+        self.finish(a.token, r);
+    }
+    fn get(&mut self, path: &str) -> Result<Value, String> {
+        let first = path.split('.').next().unwrap_or("");
+        if first == "system" || first.is_empty() { let v = system(&mut self.cpu); self.state.insert("system".into(), v); }
+        if path.is_empty() { return Ok(Value::Object(self.state.clone())); }
+        let mut v = self.state.get(first).ok_or(format!("no state called \"{first}\""))?;
+        for p in path.split('.').skip(1) { v = p.parse::<usize>().ok().and_then(|i| v.get(i)).or_else(|| v.get(p)).ok_or(format!("nothing at \"{path}\""))?; }
+        Ok(v.clone())
+    }
+    fn line(&mut self, client: u64, l: &[u8]) {
+        let v: Value = match serde_json::from_slice(l) { Ok(v) => v, Err(e) => return self.answer(client, &Value::Null, Err(format!("not valid JSON: {e}"))) };
+        let r = match v["op"].as_str().unwrap_or("") {
+            "list" => Ok(json!(actions::ACTIONS.iter().map(|a| a.describe()).collect::<Vec<_>>())),
+            "get" => self.get(v["path"].as_str().unwrap_or("")),
+            "subscribe" => {
+                self.answer(client, &v["id"], Ok(json!(true)));
+                let s = json!({ "event": "state", "state": self.state });
+                if let Some(c) = self.clients.get_mut(&client) { c.sub = true; c.put(&format!("{s}\n")); }
+                return;
+            }
+            "call" => {
+                self.next += 1;
+                let t = self.next;
+                self.waiting.insert(t, (client, v["id"].clone()));
+                let who = v["from"].as_str().filter(|w| ["person", "agent"].contains(w)).unwrap_or("script").to_string();
+                if let Some(r) = self.call(t, v["action"].as_str().unwrap_or(""), &v["args"], &who) { self.finish(t, r); }
+                return;
+            }
+            "unlock" => self.unlock(&v["lock"], v["password"].as_str()),
+            o => Err(format!("unknown operation \"{o}\", use list, get, call or subscribe")),
+        };
+        self.answer(client, &v["id"], r);
+    }
+}
+
+impl Client {
+    fn put(&mut self, s: &str) { self.out.extend_from_slice(s.as_bytes()); self.flush(); }
+    fn flush(&mut self) {
+        while !self.out.is_empty() {
+            match self.s.write(&self.out) {
+                Ok(0) => { self.dead = true; return }
+                Ok(n) => { self.out.drain(..n); }
+                // A reader that stopped reading is dropped instead of filling our memory.
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => { self.dead |= self.out.len() > 4 * LIMIT; return }
+                Err(_) => { self.dead = true; return }
+            }
+        }
+    }
+    fn read(&mut self) -> Vec<Vec<u8>> {
+        let mut b = [0u8; 4096];
+        loop {
+            match self.s.read(&mut b) {
+                Ok(0) => { self.dead = true; break }
+                Ok(n) => { self.buf.extend_from_slice(&b[..n]); if self.buf.len() > LIMIT { self.dead = true; break } }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(_) => { self.dead = true; break }
+            }
+        }
+        let mut lines = vec![];
+        while let Some(i) = self.buf.iter().position(|c| *c == b'\n') { lines.push(self.buf.drain(..=i).collect()); }
+        lines
+    }
+}
+
+fn start_ui() -> Option<Child> {
+    let mut c = Command::new(std::env::current_exe().ok()?);
+    c.arg("ui").stdin(Stdio::null());
+    unsafe { c.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
+    c.spawn().map_err(|e| eprintln!("sui: cannot start the dot: {e}")).ok()
+}
+/// Watches the folder rather than the file, because editors replace files when they save.
+fn watch_config() -> Option<i32> {
+    use std::os::unix::ffi::OsStrExt;
+    std::fs::create_dir_all(config_dir()).ok()?;
+    let p = std::ffi::CString::new(config_dir().as_os_str().as_bytes()).ok()?;
+    unsafe { let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC); (fd >= 0 && libc::inotify_add_watch(fd, p.as_ptr(), libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_DELETE) >= 0).then_some(fd) }
+}
+
+pub fn run(ui: bool) -> Res<()> {
+    let path = socket_path();
+    if UnixStream::connect(&path).is_ok() { return Err(format!("already running at {}", path.display()).into()); }
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    listener.set_nonblocking(true)?;
+
+    let wake = Wake::new()?;
+    let (tx, rx): (_, Receiver<Msg>) = channel();
+    let link = Link(tx, wake.clone());
+    let (atx, arx) = channel();
+    let (btx, brx) = channel();
+    let (aw, bw) = (Wake::new()?, Wake::new()?);
+    let small = || std::thread::Builder::new().stack_size(256 * 1024);
+    { let (l, w) = (link.clone(), aw.clone()); small().name("audio".into()).spawn(move || audio::run(l, arx, w))?; }
+    { let (l, w) = (link.clone(), bw.clone()); small().name("bus".into()).spawn(move || bus::run(l, brx, w, ui))?; }
+
+    let mut d = Daemon { state: Map::new(), hypr: Hypr::new(), clients: HashMap::new(), waiting: HashMap::new(), next: 0, asks: vec![], audio: (atx, aw), bus: (btx, bw), log: None, cpu: (0, 0), locks: VecDeque::new(), link };
+    d.reload();
+    for k in ["audio", "media", "network", "bluetooth", "unlock"] { d.set(k, Value::Null); }
+    for k in ["asks", "tray", "windows"] { d.set(k, json!([])); }
+    d.set("desktop", json!({ "monitors": [] }));
+    d.set("notifications", json!({ "mine": false, "list": [] }));
+    let dark = Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "color-scheme"]).stderr(Stdio::null()).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("dark"));
+    d.set("theme", json!({ "dark": dark }));
+    if d.hypr.is_none() { eprintln!("sui: Hyprland was not found, so workspaces and windows are missing"); }
+    if let Some(h) = &d.hypr { h.rules(); }
+    d.refresh();
+    let mut events = d.hypr.as_ref().and_then(Hypr::events);
+    let (mut evbuf, inotify) = (Vec::new(), watch_config());
+    let mut child = if ui { start_ui() } else { None };
+    let (mut started, mut restart, mut title_due): (Instant, Option<Instant>, Option<Instant>) = (Instant::now(), None, None);
+    let mut quick = 0u32;
+    // The drawing side is watched through its socket, but a crash before it connects only shows here.
+    unsafe { let f: extern "C" fn(i32) = on_child; libc::signal(libc::SIGCHLD, f as libc::sighandler_t); }
+    CHILD_WAKE.set(wake.clone()).ok();
+
+    loop {
+        let ids: Vec<u64> = d.clients.keys().copied().collect();
+        let mut fds = vec![wake.fd(), listener.as_raw_fd(), events.as_ref().map_or(-1, |e| e.as_raw_fd()), inotify.unwrap_or(-1)];
+        fds.extend(ids.iter().map(|i| d.clients[i].s.as_raw_fd()));
+        let stuck = d.clients.values().any(|c| !c.out.is_empty()).then(|| Instant::now() + Duration::from_millis(50));
+        let next = [restart, title_due, stuck, d.asks.iter().map(|a| a.until).min(), d.locks.front().and_then(|l| l.until).map(|u| u.0)].into_iter().flatten().min().map(|t| t.saturating_duration_since(Instant::now()));
+        let ready = poll(&fds, next);
+        if ready[0] { wake.drain(); }
+        while let Ok(m) = rx.try_recv() { match m {
+            Msg::Set(k, v) => d.set(k, v),
+            Msg::Done(t, r) => d.finish(t, r),
+            Msg::Gate(gate) => { d.next += 1; d.locks.push_back(Lock { id: d.next, gate, note: String::new(), busy: false, tries: 0, until: None }); d.show_lock(); }
+            Msg::GateGone(k) => if let Some(i) = d.locks.iter().position(|l| l.gate.cookie == k) { d.end_lock(i, Err("the program gave up")) },
+            Msg::Tried(id, r) => if let Some(i) = d.locks.iter().position(|l| l.id == id) { match r {
+                Ok(()) => d.end_lock(i, Ok(())),
+                Err(_) if d.locks[i].tries >= 3 => d.end_lock(i, Err("three wrong passwords")),
+                Err(e) => { let l = &mut d.locks[i]; (l.busy, l.note, l.until) = (false, e, None); d.show_lock(); }
+            } },
+        } }
+        if ready[1] { while let Ok((s, _)) = listener.accept() { if s.set_nonblocking(true).is_ok() { d.next += 1; d.clients.insert(d.next, Client { s, buf: vec![], out: vec![], sub: false, dead: false }); } } }
+        if ready[2] {
+            let mut b = [0u8; 4096];
+            let gone = loop { match events.as_mut().unwrap().read(&mut b) { Ok(0) => break true, Ok(n) => evbuf.extend_from_slice(&b[..n]), Err(e) => break e.kind() != std::io::ErrorKind::WouldBlock } };
+            let end = evbuf.iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
+            let text = String::from_utf8_lossy(&evbuf[..end]).into_owned();
+            evbuf.drain(..end);
+            let names: Vec<&str> = text.lines().filter_map(|l| l.split(">>").next()).collect();
+            if names.contains(&"configreloaded") { if let Some(h) = &d.hypr { h.rules(); } }
+            const NOW: &[&str] = &["workspacev2", "focusedmonv2", "openwindow", "closewindow", "movewindowv2", "fullscreen", "activewindowv2", "monitoraddedv2", "monitorremovedv2", "moveworkspacev2", "destroyworkspacev2"];
+            if names.iter().any(|n| NOW.contains(n)) { title_due = None; d.refresh(); }
+            // Some programs change their title many times a second.
+            else if names.contains(&"windowtitlev2") { title_due.get_or_insert(Instant::now() + Duration::from_secs(1)); }
+            // The compositor is gone, and the desktop with it.
+            if gone { let _ = std::fs::remove_file(&path); return Ok(()); }
+        }
+        if ready[3] { let mut b = [0u8; 4096]; while unsafe { libc::read(inotify.unwrap(), b.as_mut_ptr().cast(), 4096) } > 0 {} d.reload(); }
+        for (i, id) in ids.iter().enumerate() {
+            let lines = if ready[4 + i] { d.clients.get_mut(id).unwrap().read() } else { vec![] };
+            for l in lines { d.line(*id, &l); }
+        }
+        for c in d.clients.values_mut() { c.flush(); }
+        let dead: Vec<u64> = d.clients.iter().filter(|c| c.1.dead).map(|c| *c.0).collect();
+        for id in dead {
+            d.clients.remove(&id);
+            // Questions from someone who left are no longer worth asking.
+            let gone: Vec<u64> = d.waiting.iter().filter(|w| w.1 .0 == id).map(|w| *w.0).collect();
+            for t in &gone { d.waiting.remove(t); }
+            let n = d.asks.len();
+            d.asks.retain(|a| !gone.contains(&a.token));
+            if n != d.asks.len() { d.show_asks(); }
+        }
+        let now = Instant::now();
+        while let Some(i) = d.asks.iter().position(|a| a.until <= now) { let a = d.asks.remove(i); d.show_asks(); d.settle(a, -1); }
+        if d.locks.front().is_some_and(|l| l.until.is_some_and(|u| u.0 <= now)) { d.end_lock(0, Err("nobody answered in time")); }
+        if title_due.is_some_and(|t| t <= now) { title_due = None; d.refresh(); }
+        if child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) {
+            child = None;
+            quick = if started.elapsed() < Duration::from_secs(5) { quick + 1 } else { 0 };
+            eprintln!("sui: the dot stopped, starting it again");
+            restart = Some(now + Duration::from_millis(200u64 << quick.min(8)));
+        }
+        if restart.is_some_and(|t| t <= now) { restart = None; started = now; child = start_ui(); }
+    }
+}
+static CHILD_WAKE: std::sync::OnceLock<Wake> = std::sync::OnceLock::new();
+extern "C" fn on_child(_: i32) { if let Some(w) = CHILD_WAKE.get() { w.wake(); } }

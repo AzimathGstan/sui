@@ -1,0 +1,6 @@
+# (re)start the rig: up.sh [note]
+cd "$(dirname "${BASH_SOURCE[0]}")"; . ./env.sh || return 1 2>/dev/null || exit 1
+if [ -f rig.pid ]; then P=$(cat rig.pid); kill $P 2>/dev/null; for i in $(seq 40); do pgrep -f 'nest/(sui-t|fakesys|fakenote|fakepol)|nest/sys.sock' >/dev/null || break; sleep .1; done; fi
+pgrep -af 'nest/(sui-t|fakesys)' && echo "OLD RIG STILL THERE"
+rm -rf rst rcfg rcache pol.log sys.sock r.sock; mkdir -p rst/sui; echo "{\"T1\":[0.0,0.365]}" > rst/sui/dot.json; cp ../../target/release/sui sui-t || echo "COPY FAILED"
+(setsid dbus-run-session -- ./rig.sh $1 > rig.log 2>&1 &); for i in $(seq 40); do ./sui-t get audio >/dev/null 2>&1 && break; sleep .1; done; sleep .8

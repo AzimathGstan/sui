@@ -25,7 +25,7 @@ Simple Unified Interactive: a small desktop shell with one interface for people,
 | 9 | Command line and socket | Every action, all state, live events |
 | 10 | One config file | Checked before use, reloads live |
 
-**Handled by existing tools:** lock (`hyprlock`), idle (`hypridle`), clipboard history (`cliphist`), screenshots (`grim`, `slurp`), night light (`hyprsunset`), password prompts (a polkit agent), keyring, login screen. The first five are already installed here. `ii` includes its own polkit support, so replacing `ii` means choosing a separate agent.
+**Handled by existing tools:** lock (`hyprlock`), idle (`hypridle`), clipboard history (`cliphist`), screenshots (`grim`, `slurp`), night light (`hyprsunset`), keyring, login screen. The first five are already installed here. `ii` includes its own polkit support, so replacing `ii` means choosing a separate agent.
 
 **Left out:** AI chat, translation, desktop widgets, dock, live overview, settings window, plugins, to-do and timers, gaming overlays, on-screen keyboard.
 
@@ -51,7 +51,42 @@ Strict memory, daemon and UI together. "Measured" means a small mock-up program 
 
 Order: (1) bar, launcher, `audio.set_volume` from UI, command line and agent; (2) notifications, on-screen display, quick controls, power menu; (3) tray, wallpaper, theme. `ii` and `swaync` are only switched off after step 3.
 
-Open: the "dot" interface (ask the user before fixing the UI or agent interface), and a replacement for the password prompts that `ii` shows today.
+Password prompts are built in since 2026-12-24, see "As built".
+
+## As built (0.1, 2026-12-24)
+
+The dot replaces the bar, launcher, quick controls, on-screen display, tray, power menu and message popups. Reference: `docs/mockups/dot.html`.
+
+| | Measured | Limit |
+|---|---|---|
+| Memory, daemon and dot, RSS plus swap | 38 MB at start, 44 MB after 44 openings of every fan, the calendar and pictures included, then flat | 60 target, 80 fail |
+| Peak | 46 MB | 80 |
+| GPU memory | none, no GPU library is loaded | |
+| CPU awake, blinking, two monitors | 0.06% of one core | 0.1% |
+| CPU with a fan left open | 0.2% calendar, 0.5% player, 0.9% clipboard | none set |
+| CPU asleep | 0.000% | 0.1% |
+| Drawing one frame | 0.7 ms on average | 16.7 ms at 60 Hz |
+
+Measured in a nested Hyprland 0.56 with two virtual monitors (1280x800 and 800x1280) and no wallpaper. The compositor's own cost was not measured there.
+
+- **D-Bus and sound** use `libdbus` and `libpulse` instead of `sd-bus` and PipeWire's own library.
+- **Fan animation** takes about 250 ms, over the 200 ms rule above. That is the timing of the demo; the user has not decided on it.
+- **An agent's destructive actions** wait for approval at the dot. Switching Wi-Fi and Bluetooth counts as destructive, because it can cut the person off.
+- **Messages and the tray** wait in line for the D-Bus names, so `ii` keeps them until it quits. Until then sui listens in on the session bus (`BecomeMonitor`) and shows the same messages. Their own buttons only work once sui owns the name, but dismissing works both ways.
+- **Wi-Fi, Bluetooth and messages** are fans of their own, opened from the inner arc. The chosen blade is always the middle one and a little larger, and the list turns around it like a wheel, end to start. The dot shows the place in the list. Messages also get a blade on the main fan while there are any. A right click switches the radio, or dismisses a message. A message that arrives lies level, with its buttons fanned beside it.
+- **Joining a network** goes through NetworkManager: open, saved, or with a password. A profile that never worked is deleted again. Company logins (802.1X) and WEP are refused. Passwords are kept out of the log and out of approval questions.
+- **Pairing** goes through BlueZ, with an agent that accepts what the person just clicked. Devices that show a code to compare or type are not supported.
+- **The search for devices** runs only while the Bluetooth fan is open, and stops within 8 seconds after it.
+- **Calendar:** a month of upright day tiles beside the dot, because the user asked for cells. (A fan with one blade for each week was built first and dropped.) Weeks start on Monday. The head says how far away the chosen day is. It has no appointments.
+- **Player:** the track, its buttons, other players, and an arc to seek. Players don't announce how far they are, so sui asks every five seconds, and only while the fan is open.
+- **Clipboard:** a fan over `cliphist`, which still does the recording. Typing searches all of it. An agent needs approval to read or delete the history, because it may hold passwords. `magick` makes the small pictures, so no picture library is loaded.
+- **Password prompts:** sui is the polkit agent of the session. Escape, a click elsewhere or 60 seconds without an answer refuses; three wrong passwords end it. Only one agent can be registered, so sui tries again each time another program leaves the system bus, and takes over when `ii` quits. The password goes straight to polkit's own helper. It is never in the state, the log or an action, so agents can't see or answer a prompt. The input method is switched off while a password is typed.
+- **Why the helper starts only after Enter:** `pam_faillock` counts a helper that is started and then dropped as a wrong password, and three of those lock the account.
+- **Keyboard:** everything the mouse can do has a key. Arrows go to the nearest thing in that direction and Tab to the next one, with a frame around it. Enter is a click, Shift + Enter a right click, Backspace goes back, Escape closes. Ctrl + arrows move the dot. A resting pointer does not take the choice away; moving it does.
+- **Layer rules** in Hyprland must match the whole name. The rule against Hyprland's own open animation did not, so a second, shifted picture of the dot showed while opening and closing.
+- **Meters** are words, not icons, because the icons were confusing.
+- **Not built:** brightness (no backlight here to test with), the whole-system theme beyond sui's own colours and dark mode, Hyprland plugins, on-screen keyboard.
+- **Built, not tested:** joining a real Wi-Fi network and pairing a real device (tested against stand-ins for NetworkManager and BlueZ), wallpaper, a correct password with the real polkit (refusing was tested with the real one, the rest with a stand-in), Chinese input through fcitx, suspend and resume, the 24-hour run.
 
 ## Look
 
