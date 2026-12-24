@@ -60,7 +60,8 @@ fn soft(cr: &Context, sway: [f64; 2], line: Rgb, fur: Rgb) {
     for (at, c) in [(0.0, mix(fur, (1.0, 0.9, 1.0), 0.10)), (0.55, fur), (1.0, mix(fur, (0.0, 0.0, 0.0), 0.16))] { light.add_color_stop_rgb(at, c.0, c.1, c.2); }
     for w in [2.0f64, 0.0] {
         if w > 0.0 { ink(cr, line) } else { let _ = cr.set_source(&light); }
-        let grow = |w: f64| { let _ = cr.fill_preserve(); cr.set_line_width(w.max(0.1)); let _ = cr.stroke(); };
+        // The fur covers the inside later, so the first round only draws the lines.
+        let grow = |more: f64| { if w == 0.0 { let _ = cr.fill_preserve(); } cr.set_line_width(more); if more > 0.0 { let _ = cr.stroke(); } };
         cr.new_path(); cr.move_to(23.0, 8.0); cr.curve_to(32.0, 0.0, 18.0 + 3.0 * a, -12.0, 24.5 + 4.0 * b, -23.0 + b);
         cr.set_line_width(8.0 + w); let _ = cr.stroke();
         body(); grow(w);
