@@ -12,7 +12,8 @@ Version 0.1 is built: the daemon, the dot, the command line and the agent bridge
 - Simple, little bloat, few bugs, good enough looks, one look across the whole system, usable by people and by agents.
 - **Memory is a strict rule:** well below 100 MB, counting every loaded library. Quote RSS plus swap plus GPU memory, never PSS alone. Prefer shared system libraries.
 - Patching Hyprland is allowed if necessary.
-- Keep their current keybinds unchanged. Don't edit `~/.config/hypr` or `~/.config/quickshell` without asking.
+- **Tapping Super opens the dot**, also while `ii` runs. When sui is not running, Super opens the `ii` search as before. Set on one computer so far, see `docs/handoff.md`.
+- Keep their other keybinds unchanged. Don't edit `~/.config/hypr` or `~/.config/quickshell` without asking.
 
 - **The dot** replaces the bar: one per monitor, moves off content by itself, opens as a radial fan with blades (never a bar or panel), typing turns it into a chat, and Super + number shows a small turning fan. Reference: `docs/mockups/dot.html`. Wi-Fi, Bluetooth and messages reuse the blades. In a list, the highlighted blade stays in the middle and the list turns around it. The system monitor uses words, not icons. The calendar is a grid of day cells, not blades.
 - **Everything must work with the keyboard alone.** A new fan or button is not finished until arrows, Tab, Enter and Escape work on it.
@@ -25,7 +26,7 @@ Version 0.1 is built: the daemon, the dot, the command line and the agent bridge
 
 ## Ask the user
 
-- Before binding Super to `sui call dot.toggle` and Super+V to `sui call dot.open --what clipboard`, because that edits their Hyprland config. Asked on 2026-12-24, not answered yet.
+- Before binding Super+V to `sui call dot.open --what clipboard`, because that edits their Hyprland config. It was offered together with Super on 2026-12-24, and they chose only Super.
 
 ## Next step
 
