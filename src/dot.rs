@@ -1,0 +1,818 @@
+//! One dot per monitor: where its parts are, where they are going, and how they are drawn.
+use crate::{apps, launcher::{self, Hit}, paint::*, surface::*, ui::{Env, T}, util::{date, days}};
+use cairo::Context;
+use serde_json::{json, Value};
+use std::{f64::consts::PI, time::Instant};
+use wayland_client::protocol::wl_output::WlOutput;
+
+#[derive(Clone, Copy, Default)]
+pub struct Spring { pub c: f64, pub v: f64, pub t: f64 }
+impl Spring {
+    /// A spring keeps its speed when the target changes, so nothing ever restarts or jumps.
+    fn step(&mut self, om: f64, damp: f64, dt: f64, near: f64) -> bool {
+        if self.c == self.t && self.v == 0.0 { return false; }
+        let n = (dt / 0.004).ceil().max(1.0);
+        let h = dt / n;
+        for _ in 0..n as i32 { self.v += (om * om * (self.t - self.c) - damp * om * self.v) * h; self.c += self.v * h; }
+        if (self.t - self.c).abs() < near && self.v.abs() < near * 36.0 { self.c = self.t; self.v = 0.0; }
+        true
+    }
+}
+// The springs of a dot. Eye and text places are relative to its middle.
+pub const X: usize = 0; pub const Y: usize = 1; const R: usize = 2; const AX: usize = 3; const AY: usize = 4; const AW: usize = 5; const AH: usize = 6;
+const BX: usize = 7; const BY: usize = 8; const BW: usize = 9; const BH: usize = 10; const TY: usize = 11; const TS: usize = 12; pub const B: usize = 13;
+const P1: usize = 14; const P2: usize = 15; const P3: usize = 16; const P4: usize = 17; const M: usize = 18; const N: usize = 19;
+/// Distance from the screen edge to the middle of a dot at rest there.
+pub const EDGE: f64 = 36.0;
+/// The surface around a resting dot. Only the middle is ever painted. The rest is there for dragging: Hyprland lets go of a
+/// pressed button once the pointer leaves the surface, so while it is held the whole box takes the pointer.
+pub const BOX: i32 = 400;
+const REACH: f64 = 470.0;
+/// The workspace wheel is much smaller than the open fan, and so is its surface.
+const WHEEL: f64 = 150.0;
+const SPAN: f64 = 40.0;
+const DEG: f64 = PI / 180.0;
+const INNER: [(&str, f64); 4] = [("wifi", -40.5), ("bt", -13.5), ("vol", 13.5), ("bell", 40.5)];
+/// Workspaces sit on this arc, far enough apart that their icons do not touch.
+const WIDE: f64 = 140.0;
+fn outer(i: f64) -> f64 { (i - 4.5) * 10.4 }
+
+pub struct Piece { pub id: String, pub look: Look, pub sprite: Option<Sprite>, key: (Option<usize>, u32, u32), pub live: bool, side: f64, pub s: [Spring; 4], wait: f64, new: bool }
+
+/// `Net`, `Blue` and `Msg` are fans of their own: networks, devices, messages. `One` is a whole message, `Pass` asks for a password,
+/// `Peek` is a message that came by itself. `Cal` is the calendar, `Clip` a fan of copied things, `Media` the player. `Unlock` is a program that needs a password.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mode { Fan, Chat, Vol, Net, Blue, Msg, One, Pass, Quiet, Ask, List, Peek, Cal, Clip, Media, Unlock }
+use Mode::*;
+#[derive(Clone, PartialEq, Debug)]
+pub enum Hover { None, Dot, Ring(usize), Space(usize), Dial, Piece(String, usize) }
+
+pub struct Mon {
+    pub id: u32, pub out: WlOutput, pub name: String, pub w: f64, pub h: f64, pub scale: f64,
+    pub dot: Option<Surf>, pub fan: Option<Surf>, pub catch: Option<Surf>, pub wall: Option<Surf>, pub org: (f64, f64),
+    pub s: [Spring; N], om: f64, pub open: bool, pub mode: Mode, pub flash: String, pub sig: String, pub look: (f64, f64), pub wide: f64,
+    pub roll: bool, pub turn: f64, pub peek: bool, pub at: (f64, f64), pub home: (f64, f64), mid: f64, dir: f64, g: f64,
+    pub q: String, pub cur: usize, pub pre: String, pub sel: usize, pub hits: Vec<Hit>, pub talk: Vec<(u64, String, String)>, pub list: Vec<(String, String, Act)>, pub prompt: String, /// The blade in the middle of a list fan: its place, its name, whether it is highlighted, and steps still to turn.
+    pub mid_at: usize, pub mid_id: String, pub lit: bool, pub step_by: i64, pub who: String, pub one: u64, /// The day that is chosen in the calendar, counted from 1970.
+    pub day: i64, /// `hover` was set with the keyboard, and gets a frame.
+    pub keyed: bool, /// Where in the track the knob is being dragged, from 0 to 1.
+    pub seek: Option<f64>,
+    pub pieces: Vec<Piece>, pub desk: Value, pub full: bool, pub hover: Hover, pub over: bool, pub drag: bool, held: bool, pub dial: bool,
+    pub dirty: bool, pub waiting: bool, run: bool, last: Instant, posted: (i32, i32), drawn: (Vec<i32>, String, u32), pub scan: Option<crate::ui::Scan>, pub moved: Option<Instant>, pub frames: u32, pub cost: f64,
+}
+
+impl Mon {
+    pub fn new(id: u32, out: WlOutput) -> Self {
+        Mon { id, out, name: String::new(), w: 0.0, h: 0.0, scale: 1.0, dot: None, fan: None, catch: None, wall: None, org: (0.0, 0.0), s: [Spring::default(); N], om: 18.0, open: false, mode: Fan, flash: String::new(), sig: String::new(),
+            look: (0.0, 0.0), wide: 0.0, roll: false, turn: 0.0, peek: false, at: (1.0, 1.0), home: (1.0, 1.0), mid: -0.75 * PI, dir: 1.0, g: 1.0, q: String::new(), cur: 0, pre: String::new(), sel: 0, hits: vec![], talk: vec![], list: vec![], prompt: String::new(), mid_at: 0, mid_id: String::new(), lit: false, step_by: 0, who: String::new(), one: 0, day: 0, keyed: false, seek: None,
+            pieces: vec![], desk: Value::Null, full: false, hover: Hover::None, over: false, drag: false, held: false, dial: false, dirty: false, waiting: false, run: false, last: Instant::now(), posted: (i32::MIN, 0), drawn: (vec![], String::new(), 0), scan: None, moved: None, frames: 0, cost: 0.0 }
+    }
+    pub fn centre(&self, p: (f64, f64)) -> (f64, f64) { let m = if self.full && !self.open { 17.0 } else { EDGE }; (m + p.0 * (self.w - 2.0 * m), m + p.1 * (self.h - 2.0 * m)) }
+    fn spot_box(&self) -> [i32; 4] { let r = self.s[R].t as i32 + 1; [BOX / 2 - r, BOX / 2 - r, 2 * r, 2 * r] }
+    /// While the button is down, the pointer may run ahead of the dot without losing it.
+    pub fn reach(&mut self, e: &Env, held: bool) { self.held = held; let b = if held { [0, 0, BOX, BOX] } else { self.spot_box() }; if let Some(d) = &self.dot { d.region(&e.g, &[b]); d.wl.commit(); } }
+    pub fn fold(&mut self, e: &Env) { self.s[P4] = Spring::default(); self.pieces.clear(); self.drawn.0.clear(); self.draw_small(e, false); }
+    /// Puts the dot where it should be at once, with everything folded in.
+    pub fn snap(&mut self, e: &Env) {
+        for k in [X, Y] { self.s[k].c = self.s[k].t; self.s[k].v = 0.0; }
+        for k in [P1, P2, P3, P4] { self.s[k].c = 0.0; self.s[k].v = 0.0; }
+        self.drawn.0.clear();
+        self.draw_small(e, false);
+    }
+    /// Follows the pointer while it is dragged. Where it is dropped becomes its home.
+    pub fn carry(&mut self, e: &Env, x: f64, y: f64) {
+        let f = |a: f64, w: f64| ((a - EDGE) / (w - 2.0 * EDGE)).clamp(0.0, 1.0);
+        self.at = (f(x, self.w), f(y, self.h));
+        self.home = self.at;
+        self.aim(e, 60.0);
+        for k in [X, Y] { self.s[k].c = self.s[k].t; self.s[k].v = 0.0; }
+    }
+    pub fn card(&self) -> bool { !matches!(self.mode, Fan | Vol | Peek | Media) && !self.sub() }
+    /// A fan with a list on its blades.
+    pub fn sub(&self) -> bool { matches!(self.mode, Net | Blue | Msg | Clip) }
+    /// The arc with a knob: the volume, or the place in a track.
+    pub fn has_dial(&self, e: &Env) -> bool { self.open && match self.mode { Vol => true, Media => e.tune(&self.who).is_some_and(|p| e.played(p).1 > 0.0), _ => false } }
+    pub fn active(&self) -> i64 { self.desk["active"].as_i64().unwrap_or(1).max(1) }
+    fn label(&self, e: &Env) -> String {
+        if !self.flash.is_empty() { return self.flash.clone(); }
+        match self.sig.as_str() { "msg" => format!("{} new", e.unread.len().max(1)), "ask" => "Allow?".into(), "pick" => "Choose".into(), _ => { let t = crate::ui::clock(); format!("{:02}:{:02}", t.tm_hour, t.tm_min) } }
+    }
+
+    /// Decides where every moving part should end up. The springs do the rest.
+    pub fn aim(&mut self, e: &Env, om: f64) {
+        if om > 0.0 { self.om = om; }
+        let small = self.full && !self.open;
+        let (cx, cy) = self.centre(self.at);
+        let (w, h) = (self.w, self.h);
+        let mut set = |l: &[(usize, f64)]| for (k, v) in l { self.s[*k].t = *v };
+        set(&[(X, cx), (Y, cy), (R, if small { 7.0 } else { 26.0 })]);
+        let (lx, ly) = self.look;
+        let told = !self.flash.is_empty() || !self.sig.is_empty();
+        let face = if told { "eyes" } else { e.face() };
+        if small { set(&[(AX, 0.0), (AY, 0.0), (AW, 6.0), (AH, 6.0), (BX, 0.0), (BY, 0.0), (BW, 6.0), (BH, 6.0), (TS, 0.0), (TY, 0.0)]); }
+        else if face == "eyes" { let z = 9.0 + self.wide; let h = if e.asleep { 2.5 } else { z }; set(&[(AX, lx - 8.0), (AY, ly - 8.0), (AW, z), (AH, h), (BX, lx + 8.0), (BY, ly - 8.0), (BW, z), (BH, h), (TY, 9.0), (TS, 0.85)]); }
+        else if face == "colon" { let z = 4.5 + self.wide / 2.0; let h = if e.asleep { 1.5 } else { z }; set(&[(AX, 0.0), (AY, -3.5), (AW, z), (AH, h), (BX, 0.0), (BY, 4.0), (BW, z), (BH, h), (TY, 0.0), (TS, 1.0)]); }
+        else {
+            let t = crate::ui::clock();
+            let (a, g, z) = ((t.tm_hour as f64 % 12.0 + t.tm_min as f64 / 60.0) * PI / 6.0, t.tm_min as f64 * PI / 30.0, 11.0 + self.wide);
+            set(&[(AX, a.sin() * 10.0), (AY, -a.cos() * 10.0), (AW, z), (AH, if e.asleep { 3.0 } else { z }), (BX, g.sin() * 18.0), (BY, -g.cos() * 18.0), (BW, 6.0), (BH, if e.asleep { 2.0 } else { 6.0 }), (TS, 0.0), (TY, 0.0)]);
+        }
+        let shown = self.open || self.peek;
+        let card = self.card();
+        let on = |b: bool| if b { 1.0 } else { 0.0 };
+        self.s[P1].t = on(self.open && !card);
+        self.s[P2].t = on(self.open && self.mode == Fan);
+        self.s[P3].t = on(self.has_dial(e));
+        self.s[P4].t = on(self.roll && !shown);
+        self.s[M].t = ((self.active() - 1) % 10) as f64;
+        // The fan faces whichever way has room: a quarter from a corner, a half from an edge.
+        let n = if self.roll { 136.0 } else { 168.0 };
+        let (l, r, u, d) = (cx > n, w - cx > n, cy > n, h - cy > n);
+        let hx = if l && r { 0.0 } else if l || cx > w / 2.0 { -1.0 } else { 1.0 };
+        let vy: f64 = if u && d && hx != 0.0 { 0.0 } else if u || cy > h / 2.0 { -1.0 } else { 1.0 };
+        if self.roll || shown { self.mid = vy.atan2(hx); self.g = 1.0; self.dir = flip(self.mid); }
+        if shown {
+            let live: Vec<usize> = (0..self.pieces.len()).filter(|i| self.pieces[*i].live).collect();
+            let side = if hx != 0.0 { hx } else if cx > w - cx { -1.0 } else { 1.0 };
+            let up = if cy > h / 2.0 { -1.0 } else { 1.0 };
+            for (n, i) in live.iter().enumerate() {
+                // The corner nearest the dot is the sharp one, but only on the first bubble that is not yours.
+                let p = &mut self.pieces[*i];
+                let tail = if n > 1 { 9 } else { match (up < 0.0, side < 0.0) { (true, true) => 2, (true, false) => 3, (false, true) => 1, _ => 0 } };
+                if p.look.tail != tail { p.look.tail = tail; p.sprite = None; }
+                self.sprite(*i, e);
+            }
+            let size = |p: &Piece| p.sprite.as_ref().map_or((0.0, 0.0), |s| (s.w, s.h));
+            if self.mode == Cal {
+                // The tiles stand upright beside the dot, under the name of the month.
+                let (fw, fh) = (7.0 * (DAY.0 + GAP) - GAP, 58.0 + 6.0 * (DAY.1 + GAP));
+                let left = if side < 0.0 { cx - 36.0 - fw } else { cx + 36.0 }.round();
+                let top = if up < 0.0 { cy + 22.0 - fh } else { cy - 22.0 }.min(h - 10.0 - fh).max(10.0).round();
+                for (n, i) in live.iter().enumerate() {
+                    let (row, col) = (n.wrapping_sub(1) / 7, n.wrapping_sub(1) % 7);
+                    let (x, y) = if n == 0 { (left, top + 29.0) } else { (left + col as f64 * (DAY.0 + GAP), top + 58.0 + GAP + row as f64 * (DAY.1 + GAP) + DAY.1 / 2.0) };
+                    let p = &mut self.pieces[*i];
+                    p.side = 1.0;
+                    for (k, v) in [x, y, 0.0, 1.0].into_iter().enumerate() { p.s[k].t = v; }
+                }
+            } else if card {
+                // A column beside the dot: what you type sits level with it, and the answers stack away from it.
+                let cw = self.width();
+                let mut y = cy;
+                for (n, i) in live.iter().enumerate() {
+                    let p = &mut self.pieces[*i];
+                    let (pw, ph) = size(p);
+                    if n > 0 { y += up * ph / 2.0; }
+                    p.side = side;
+                    let over = if n == 0 && ph > 44.0 { up * (ph / 2.0 - 22.0) } else { 0.0 };
+                    let shift = if p.look.shape == Shape::Mine { side * (cw - pw) } else { 0.0 };
+                    // Whole pixels keep the text sharp when it comes to rest.
+                    let x = (cx + side * 36.0 + shift).round();
+                    let top = (y + over - ph / 2.0).round();
+                    for (k, v) in [x, top + ph / 2.0, 0.0, 1.0].into_iter().enumerate() { p.s[k].t = v; }
+                    y += over * 2.0 + up * (ph / 2.0 + 7.0);
+                }
+            } else if self.mode == Peek {
+                // The message lies level so it can be read at a glance. Its buttons fan out beside it.
+                let (base, turn) = if side < 0.0 { (PI, -up) } else { (0.0, up) };
+                let high = live.first().map_or(44.0, |i| size(&self.pieces[*i]).1);
+                // A tall message near an edge moves inward a little, and the buttons make room.
+                let level = cy.clamp(high / 2.0 + 9.0, h - high / 2.0 - 9.0);
+                let first = ((high / 2.0 + 4.0 + ((level - cy) * up).max(0.0)) / 99.6).asin() + 10.4 * DEG;
+                let step = if live.len() > 2 { ((PI / 2.0 - first) / (live.len() - 2) as f64).min(30.0 * DEG) } else { 0.0 };
+                for (n, i) in live.iter().enumerate() {
+                    let p = &mut self.pieces[*i];
+                    p.side = side;
+                    let a = if n == 0 { 0.0 } else { first + (n - 1) as f64 * step };
+                    let r = if n == 0 { 38.0 } else { 98.0 };
+                    let a = base + turn * a;
+                    let ro = (a / DEG - if side < 0.0 { 180.0 } else { 0.0 } + 540.0).rem_euclid(360.0) - 180.0;
+                    let h = size(p).1;
+                    let (x, y) = (cx + a.cos() * r, cy + a.sin() * r);
+                    let (x, y) = if n == 0 { (x.round(), (level - h / 2.0).round() + h / 2.0) } else { (x, y) };
+                    for (k, v) in [x, y, ro, 1.0].into_iter().enumerate() { p.s[k].t = v; }
+                }
+            } else if !live.is_empty() {
+                // Face the roomiest way. If the blades would leave the screen, try other directions, then a slightly smaller fan.
+                let (r0, step, arc) = match self.mode { Fan => (171.0, 16.5f64.min(87.0 / (live.len() as f64 - 1.0).max(1.0)) * DEG, WIDE + 6.0), Msg => (138.0, 22.5 * DEG, 104.0), Clip => (150.0, 20.0 * DEG, 104.0), Media => if self.has_dial(e) { (171.0, 18.0 * DEG, WIDE + 12.0) } else { (132.0, 23.0 * DEG, 104.0) }, _ => (124.0, 18.5 * DEG, 104.0) };
+                // In a list the chosen blade is the middle one, and a little larger.
+                let (list, mid) = (self.sub(), if self.sub() { ((live.len() - 1) / 2) as f64 } else { (live.len() as f64 - 1.0) / 2.0 });
+                let big = |i: usize| if !list { 1.0 } else if i as f64 == mid { 1.15 } else { 0.95 };
+                let grow = |i: usize| 0.35 + 0.65 * big(i);
+                let sizes: Vec<(f64, f64)> = live.iter().enumerate().map(|(n, i)| { let s = size(&self.pieces[*i]); (s.0 * grow(n), s.1 * grow(n)) }).collect();
+                // Lists run from top to bottom, so that the arrow keys go where they point.
+                let way = |a: f64| if list && a.cos().abs() > 0.01 { a.cos().signum() } else { flip(a) };
+                let at = |mid_a: f64, i: usize| mid_a + way(mid_a) * (i as f64 - mid) * step;
+                let inside = |a: f64, q: f64, off: f64| { let (x, y) = (cx + a.cos() * q - a.sin() * off, cy + a.sin() * q + a.cos() * off); x > 7.0 && x < w - 7.0 && y > 7.0 && y < h - 7.0 };
+                let fits = |mid: f64, g: f64| [-47.0, 0.0, 47.0].iter().all(|a| inside(mid + a * DEG, arc * g, 0.0)) && sizes.iter().enumerate().all(|(i, s)| { let a = at(mid, i); [-0.5, 0.5].iter().all(|o| inside(a, r0 * g, o * s.1 * g) && inside(a, (r0 + s.0) * g, o * s.1 * g)) });
+                let ways = [self.mid, -90.0 * DEG, -135.0 * DEG, -45.0 * DEG, PI, 0.0, 90.0 * DEG, 135.0 * DEG, 45.0 * DEG];
+                (self.mid, self.g) = [1.0, 0.92, 0.84, 0.76, 0.68, 0.6].iter().find_map(|g| ways.iter().find(|m| fits(**m, *g)).map(|m| (*m, *g))).unwrap_or((self.mid, 0.6));
+                self.dir = flip(self.mid);
+                for (n, i) in live.iter().enumerate() {
+                    let a = at(self.mid, n);
+                    let side = if a.cos() < -0.01 || (a.cos().abs() <= 0.01 && hx < 0.0) { -1.0 } else { 1.0 };
+                    let ro = (a / DEG - if side < 0.0 { 180.0 } else { 0.0 } + 540.0).rem_euclid(360.0) - 180.0;
+                    let p = &mut self.pieces[*i];
+                    p.side = side;
+                    for (k, v) in [cx + a.cos() * r0 * self.g, cy + a.sin() * r0 * self.g, ro, big(n)].into_iter().enumerate() { p.s[k].t = v; }
+                }
+            }
+            for (n, i) in live.iter().enumerate() {
+                let p = &mut self.pieces[*i];
+                if std::mem::take(&mut p.new) {
+                    p.s = [cx, cy, p.s[2].t, 0.0].into_iter().zip(p.s).map(|(c, s)| Spring { c, v: 0.0, t: s.t }).collect::<Vec<_>>().try_into().unwrap_or(p.s);
+                    // The days come out like a ripple, the nearest first.
+                    p.wait = if self.mode == Cal { (p.s[0].t - cx).hypot(p.s[1].t - cy) / 3000.0 } else { n as f64 * 0.012 } + if card { 0.0 } else { 0.02 };
+                }
+            }
+        } else { for p in &mut self.pieces { p.live = false; } }
+        for p in self.pieces.iter_mut().filter(|p| !p.live) { p.s[0].t = cx; p.s[1].t = cy; p.s[3].t = 0.0; p.wait = 0.0; }
+        self.dirty = true;
+        self.touch(e);
+    }
+    /// Width of the chat column.
+    fn width(&self) -> f64 { let cx = self.centre(self.at).0; ((cx - 10.0).max(self.w - cx - 10.0) - 34.0).min(if matches!(self.mode, One | Ask | Unlock) { 320.0 } else { 300.0 }) }
+
+    /// Decides which pieces are out. Ones that stay glide to their new place, the rest fold back into the dot.
+    pub fn area(&mut self, e: &Env) {
+        let mut l: Vec<(String, Look)> = vec![];
+        let q = self.q.trim().to_string();
+        if self.open && matches!(self.mode, Fan | Chat) { self.mode = if self.q.is_empty() && self.talk.is_empty() && self.pre.is_empty() { Fan } else { Chat }; }
+        let cw = self.width();
+        let say = |items: Vec<Item>, wide: bool| Look { shape: Shape::Say, items, width: wide.then_some(cw), max: cw, tail: 0, lit: false };
+        let mine = |items: Vec<Item>, wide: bool| Look { shape: Shape::Mine, items, width: wide.then_some(cw), max: cw, tail: 0, lit: false };
+        self.hits.clear();
+        if self.open || self.peek { match self.mode {
+            Fan => l = self.blades(e),
+            Vol => {}
+            Quiet => l.push(("none".into(), say(vec![Item::new(Kind::Text, "", if e.st["notifications"]["mine"] == true || e.st["notifications"]["mirror"] == true { "No messages. All quiet." } else { "Another program shows your messages at the moment." })], false))),
+            Net => l = self.networks(e),
+            Blue => l = self.devices(e),
+            Msg => l = self.messages(e),
+            Cal => l = self.days(),
+            Clip => l = self.copied(e),
+            Media => l = self.player(e),
+            Unlock => {
+                let u = &e.st["unlock"];
+                let (s, busy) = (|k: &str| u[k].as_str().unwrap_or("").to_string(), u["busy"] == true);
+                let hint = if busy { "Checking\u{2026}".into() } else if u["other"] == true { format!("Password of {}", s("user")) } else { "Password".into() };
+                l.push(("typing".into(), mine(vec![self.typing(&hint)], true)));
+                let mut v = vec![Item::new(Kind::Text, "", if s("program").is_empty() { s("text") } else { format!("{}\nAsked by {}.", s("text"), s("program")) }).note("A program needs a password")];
+                if !s("note").is_empty() { v.push(Item { warn: true, ..Item::new(Kind::Text, "", s("note")) }); }
+                l.push(("reply".into(), say(v, true)));
+            }
+            Peek => if let Some(n) = notes(e).last() {
+                l.push(note(n, e, 2, (self.width() - 60.0).min(300.0)));
+                let mut acts = answers(n);
+                // Three buttons fit. Dismiss always stays, and the message itself leads to the rest.
+                let last = acts.pop();
+                if acts.len() > 2 && acts[0].text == "Open" { acts.remove(0); }
+                acts.truncate(2);
+                for (k, i) in acts.into_iter().chain(last).enumerate() { l.push((format!("x{k}"), pill(vec![i], 112.0))); }
+            },
+            One => if let Some(n) = notes(e).iter().find(|n| n["id"] == self.one) {
+                let mut v = vec![Item::new(Kind::Text, "", n["body"].as_str().unwrap_or("")).note(heading(n))];
+                v.extend(answers(n).into_iter().map(|i| Item { kind: Kind::Button, icon: String::new(), ..i }));
+                l.push((format!("n{}", self.one), say(v, true)));
+            },
+            Pass => {
+                l.push(("typing".into(), mine(vec![self.typing("Password")], true)));
+                l.push(("reply".into(), say(vec![Item::new(Kind::Text, "", self.prompt.clone()).note(self.who.clone())], true)));
+            }
+            Ask => if let Some(a) = e.asks().iter().find(|a| a["approval"] == true) {
+                l.push((format!("a{}", a["id"]), say(vec![Item::new(Kind::Text, "", a["text"].as_str().unwrap_or("")), Item::new(Kind::Gold, "", "Deny").act(":answer", json!({ "id": a["id"], "choice": -1 })), Item::new(Kind::Button, "", "Allow once").act(":answer", json!({ "id": a["id"], "choice": 1 }))], true)));
+            },
+            List => {
+                if !q.is_empty() || !self.pre.is_empty() { l.push(("typing".into(), mine(vec![self.typing("")], true))); }
+                let low = q.to_lowercase();
+                let found: Vec<usize> = (0..self.list.len()).filter(|i| low.split_whitespace().all(|w| self.list[*i].1.to_lowercase().contains(w))).collect();
+                self.sel = self.sel.min(found.len().saturating_sub(1));
+                let from = self.sel.saturating_sub(3).min(found.len().saturating_sub(7));
+                let mut v = vec![];
+                if !self.prompt.is_empty() { v.push(Item::new(Kind::Text, "", self.prompt.clone())); }
+                for (n, i) in found.iter().enumerate().skip(from).take(7) { let (ic, t, a) = &self.list[*i]; v.push(Item::new(if n == self.sel { Kind::Sel } else { Kind::Row }, ic, t.clone()).act(&a.0, a.1.clone())); }
+                if found.is_empty() { v.push(Item::new(Kind::Text, "", "Nothing matches.")); }
+                l.push(("reply".into(), say(v, true)));
+            }
+            Chat => {
+                l.push(("typing".into(), mine(vec![self.typing("Anything else?")], true)));
+                if !q.is_empty() {
+                    if let Some(v) = launcher::sum(&q) { l.push(("reply".into(), say(vec![Item::new(Kind::Text, "", format!("That’s {v}."))], false))); }
+                    else {
+                        self.hits = launcher::hits(&q, &e.apps, &e.st);
+                        self.sel = self.sel.min(self.hits.len().saturating_sub(1));
+                        let v = self.hits.iter().enumerate().map(|(i, h)| Item::new(if i == self.sel { Kind::Sel } else { Kind::Row }, &h.icon, h.ask.clone()).note(if i == self.sel { "Enter" } else { "" }).act(":row", json!(i))).collect();
+                        l.push(("reply".into(), say(v, true)));
+                    }
+                }
+                for (id, u, d) in self.talk.iter().rev().take(if q.is_empty() { 2 } else { 1 }) {
+                    l.push((format!("d{id}"), say(vec![Item::new(Kind::Text, "", d.clone())], false)));
+                    l.push((format!("u{id}"), mine(vec![Item::new(Kind::Text, "", u.clone())], false)));
+                }
+            }
+        } }
+        let mut old = std::mem::take(&mut self.pieces);
+        for (id, mut look) in l {
+            let mut p = match old.iter().position(|p| p.id == id) { Some(i) => old.remove(i), None => Piece { id, look: look.clone(), sprite: None, key: (None, 0, 0), live: true, side: -1.0, s: Default::default(), wait: 0.0, new: true } };
+            look.tail = p.look.tail;
+            if p.look != look { p.look = look; p.sprite = None; }
+            // A piece that was folding away and is wanted again turns around where it is.
+            p.live = true;
+            self.pieces.push(p);
+        }
+        for mut p in old { p.live = false; self.pieces.push(p); }
+    }
+    fn typing(&self, hint: &str) -> Item {
+        // A password is never drawn, only how long it is.
+        let f = |s: &str| if matches!(self.mode, Pass | Unlock) { "\u{2022}".repeat(s.chars().count()) } else { s.to_string() };
+        let (a, b) = (f(&self.q[..self.cur]) + &f(&self.pre), f(&self.q[self.cur..]));
+        let mut i = Item::new(Kind::Typing, "", format!("{a}{b}")).note(hint);
+        i.at = a.len();
+        i
+    }
+    /// A list fan is a wheel. The chosen blade is always in the middle, and the list turns around it, its end meeting its start.
+    /// `start` is the middle one until somebody turns it. The first `items` after `skip` are counted at the dot.
+    fn wheel(&mut self, mut all: Vec<(String, Look)>, start: usize, skip: usize, items: usize) -> Vec<(String, Look)> {
+        let n = all.len();
+        let found = all.iter().position(|x| x.0 == self.mid_id);
+        // One that is missing for a moment, while the list loads, stays chosen.
+        let keep = found.is_none() && self.step_by == 0 && !self.mid_id.is_empty();
+        let at = match found { Some(i) => i, None if self.lit => self.mid_at.min(n - 1), None => start.min(n - 1) };
+        let at = (at as i64 + std::mem::take(&mut self.step_by)).rem_euclid(n as i64) as usize;
+        if self.lit { if !keep { self.mid_id = all[at].0.clone(); } all[at].1.lit = true; }
+        self.mid_at = at;
+        let show = n.min(self.room());
+        self.flash = if n > show && (skip..skip + items).contains(&at) { format!("{}/{items}", at - skip + 1) } else { String::new() };
+        all.rotate_left((at + n - (show - 1) / 2) % n);
+        all.truncate(show);
+        all
+    }
+    /// How many blades of a list are out: five in a corner, seven at an edge.
+    fn room(&self) -> usize {
+        let (cx, cy) = self.centre(self.at);
+        let edge = |c: f64, w: f64| c < 168.0 || c > w - 168.0;
+        if edge(cx, self.w) && edge(cy, self.h) { 5 } else { 7 }
+    }
+    /// The calendar: one small tile for each day, six weeks of them, so nothing jumps when the month changes.
+    fn days(&mut self) -> Vec<(String, Look)> {
+        const NAMES: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+        let (now, day) = (today(), self.day);
+        let (year, month, _) = date(day);
+        let first = days(year, month, 1);
+        let from = first - (first + 3).rem_euclid(7);
+        let far = match day - now { 0 => "today".into(), 1 => "tomorrow".into(), -1 => "yesterday".into(), n if n > 0 => format!("in {n} days"), n => format!("{} days ago", -n) };
+        let turn = |g: &str, by: i64| Item::new(Kind::Key, g, "").act(":month", json!(by));
+        let mut l = vec![("month".into(), pill(vec![Item { kind: Kind::Month, ..turn("@left", -1) }, Item::new(Kind::Text, "", format!("{} {year}", NAMES[month as usize - 1])).note(far), turn("@right", 1)], 300.0))];
+        l.extend((0..42).map(|n| {
+            let (d, (_, m, k)) = (from + n, date(from + n));
+            let i = Item { at: if d == now { 1 } else if m != month { 2 } else { 0 }, ..Item::new(Kind::Day, "", k.to_string()) };
+            (format!("d{n}"), Look { lit: d == day, ..pill(vec![i.act(":day", json!(d))], 60.0) })
+        }));
+        l
+    }
+    /// The same day of another month, or its last day if it is shorter.
+    pub fn month(&mut self, by: i64) {
+        let (y, m, d) = date(self.day);
+        self.pick((days(y, m + by, 1) + d - 1).min(days(y, m + by + 1, 1) - 1));
+    }
+    /// Chooses a day, within a few hundred years.
+    pub fn pick(&mut self, day: i64) { self.day = day.clamp(today() - 99_999, today() + 99_999); }
+    fn copied(&mut self, e: &Env) -> Vec<(String, Look)> {
+        let l: Vec<_> = match &e.clips {
+            Value::Array(a) if a.is_empty() => vec![("none".into(), pill(vec![Item::new(Kind::Text, "@clip", "Nothing copied yet")], 200.0))],
+            Value::Array(a) => a.iter().map(|c| {
+                let s = |k: &str| c[k].as_str().unwrap_or("");
+                let i = if c["picture"] == true { Item { at: 38, ..Item::new(Kind::Cover, &format!("clip:{}", c["id"]), "Picture").note(format!("{}  {}", s("text"), s("size"))) } } else { Item::new(Kind::Text, "", s("text")) };
+                (format!("c{}", c["id"]), pill(vec![i.act(":clip", c["id"].clone())], 240.0))
+            }).collect(),
+            Value::String(why) => vec![("none".into(), pill(vec![Item { warn: true, ..Item::new(Kind::Text, "@clip", "No history").note(why.clone()) }], 200.0))],
+            _ => return vec![],
+        };
+        let n = l.len();
+        self.wheel(l, 0, 0, n)
+    }
+    /// The player: its track, the buttons, and other players to change to. The place in the track is on the dial and at the dot.
+    fn player(&mut self, e: &Env) -> Vec<(String, Look)> {
+        let pill = |v: Vec<Item>| pill(v, 190.0);
+        if e.tunes.is_null() { return vec![]; }
+        let Some(p) = e.tune(&self.who) else { self.flash.clear(); return vec![("none".into(), pill(vec![Item::new(Kind::Text, "@play", "Nothing is playing")]))] };
+        let s = |p: &Value, k: &str| p[k].as_str().unwrap_or("").to_string();
+        let name = |p: &Value| if s(p, "title").is_empty() { s(p, "name") } else { s(p, "title") };
+        let (at, len) = e.played(p);
+        self.flash = span(self.seek.map_or(at, |k| k * len));
+        let (id, on) = (json!({ "player": p["player"] }), p["playing"] == true);
+        self.who = s(p, "player");
+        let about = [s(p, "artist"), if len > 0.0 { span(len) } else { String::new() }].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("  ");
+        let app = |p: &Value| apps::icon_for(&e.apps, &if s(p, "icon").is_empty() { s(p, "name") } else { s(p, "icon") });
+        let art = s(p, "art");
+        let track = if art.starts_with('/') { Item { at: 52, ..Item::new(Kind::Cover, &art, name(p)) } } else { Item { at: 1, ..Item::new(Kind::Note, &app(p), name(p)) } };
+        let key = |g: &str, a: &str| Item::new(Kind::Key, g, "").act(a, id.clone());
+        let mut l = vec![("track".into(), pill(vec![track.note(about).act("media.toggle", id.clone())])),
+            ("keys".into(), pill(vec![key("@prev", "media.previous"), key(if on { "@pause" } else { "@play" }, "media.toggle"), key("@next", "media.next")]))];
+        for o in e.tunes.as_array().into_iter().flatten().filter(|o| o["player"] != p["player"]).take(3) { l.push((format!("p{}", s(o, "player")), pill(vec![Item::new(Kind::Text, &app(o), name(o)).note(s(o, "name")).act(":tune", o["player"].clone())]))); }
+        l
+    }
+    fn networks(&mut self, e: &Env) -> Vec<(String, Look)> {
+        let on = e.st["network"]["wifi"] == true;
+        let mut l = vec![("switch".to_string(), pill(vec![Item::new(Kind::Text, "@power", if on { "Turn Wi-Fi off" } else { "Turn Wi-Fi on" }).act("network.set_wifi", json!({ "on": !on }))], 112.0))];
+        if !on { return self.wheel(l, 0, 0, 0); }
+        let Some(all) = e.nets.as_array().filter(|a| !a.is_empty()) else { l.push(("wait".into(), pill(vec![Item::new(Kind::Text, "@wifi", "Looking\u{2026}")], 112.0))); return self.wheel(l, 1, 1, 0) };
+        l.extend(all.iter().map(|n| {
+            let (name, up) = (n["name"].as_str().unwrap_or(""), n["connected"] == true);
+            let bars = match n["strength"].as_u64().unwrap_or(0) { 60.. => "@wifi", 30.. => "@wifi2", _ => "@wifi1" };
+            let (note, alt) = match n["needs"].as_str() { _ if up => ("Connected", "Disconnect"), Some("password") => ("", "Connect"), Some("setup") => ("", "Needs a login"), _ if n["saved"] == true => ("Saved", "Connect"), _ => ("Open", "Connect") };
+            e.entry(format!("w:{name}"), Item::new(if up { Kind::On } else { Kind::Text }, bars, name).note(note).alt(alt).act(":net", n.clone()))
+        }));
+        let n = l.len() - 1;
+        self.wheel(l, 1, 1, n)
+    }
+    fn devices(&mut self, e: &Env) -> Vec<(String, Look)> {
+        let on = e.st["bluetooth"]["on"] == true;
+        let mut l = vec![("switch".to_string(), pill(vec![Item::new(Kind::Text, "@power", if on { "Turn Bluetooth off" } else { "Turn Bluetooth on" }).act("bluetooth.set_power", json!({ "on": !on }))], 112.0))];
+        if !on { return self.wheel(l, 0, 0, 0); }
+        let Some(all) = e.blues.as_array().filter(|a| !a.is_empty()) else { l.push(("wait".into(), pill(vec![Item::new(Kind::Text, "@bt", "Looking\u{2026}")], 112.0))); return self.wheel(l, 1, 1, 0) };
+        l.extend(all.iter().map(|d| {
+            let (kind, up) = (d["kind"].as_str().unwrap_or(""), d["connected"] == true);
+            let icon = if kind.starts_with("audio") { "@phones" } else if kind == "input-mouse" { "@mouse" } else if kind.starts_with("input") { "@keys" } else if kind == "phone" { "@phone" } else { "@bt" };
+            let note = if up { d["battery"].as_u64().map_or("Connected".to_string(), |b| format!("Connected, {b}%")) } else if d["paired"] == true { "Paired".into() } else { "New".into() };
+            e.entry(format!("b:{}", d["address"].as_str().unwrap_or("")), Item::new(if up { Kind::On } else { Kind::Text }, icon, d["name"].as_str().unwrap_or("")).note(note).alt(if up { "Disconnect" } else if d["paired"] == true { "Connect" } else { "Pair" }).act(":blue", d.clone()))
+        }));
+        let n = l.len() - 1;
+        self.wheel(l, 1, 1, n)
+    }
+    fn messages(&mut self, e: &Env) -> Vec<(String, Look)> {
+        let l = notes(e);
+        if l.is_empty() { return vec![]; }
+        let mut v: Vec<_> = l.iter().rev().map(|n| note(n, e, 1, 210.0)).collect();
+        if l.len() > 1 { v.push(("clear".into(), pill(vec![Item::new(Kind::Text, "@close", format!("Dismiss all {}", l.len())).act("notification.clear", json!({}))], 112.0))); }
+        self.wheel(v, 0, 0, l.len())
+    }
+    /// The blades carry the groups of a normal bar: window, media, meters, date, tools, tray.
+    fn blades(&self, e: &Env) -> Vec<(String, Look)> {
+        let pill = |items: Vec<Item>| pill(items, 112.0);
+        let mut l = vec![];
+        let w = &self.desk["window"];
+        let class = w["app"].as_str().unwrap_or("");
+        let first = if class.is_empty() { Item::new(Kind::Text, "@app", "Desktop") } else {
+            let name = e.apps.iter().find(|a| a.class == class.to_lowercase() || a.id.eq_ignore_ascii_case(class)).map_or(class, |a| &a.name);
+            Item::new(Kind::Text, &apps::icon_for(&e.apps, class), name).note(w["title"].as_str().filter(|t| *t != name).unwrap_or(""))
+        };
+        l.push(("window".into(), pill(vec![first])));
+        let notes = notes(e);
+        if let Some(n) = notes.last() { l.push(("notes".into(), pill(vec![Item::new(Kind::Text, "@bell", heading(n).replace('\n', " ")).note(if notes.len() > 1 { format!("and {} more", notes.len() - 1) } else { String::new() }).act(":bell", Value::Null)]))); }
+        let m = &e.st["media"];
+        if !m.is_null() { l.push(("media".into(), pill(vec![Item::new(Kind::Text, if m["playing"] == true { "@pause" } else { "@play" }, m["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("Media")).note(m["artist"].as_str().unwrap_or("")).act(":media", Value::Null)]))); }
+        let s = &e.load;
+        l.push(("meters".into(), pill([("CPU", "cpu"), ("RAM", "memory"), ("Swap", "swap")].map(|(n, k)| Item::new(Kind::Meter, "", format!("{}%", s[k])).note(n)).to_vec())));
+        let t = crate::ui::clock();
+        l.push(("date".into(), pill(vec![Item::new(Kind::Text, "@cal", format!("{}, {:02}/{:02}", ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][t.tm_wday as usize % 7], t.tm_mday, t.tm_mon + 1)).act(":cal", Value::Null)])));
+        let dark = e.st["theme"]["dark"] == true;
+        l.push(("tools".into(), pill(vec![Item::new(Kind::Key, "@snip", "").act(":snip", Value::Null), Item::new(Kind::Key, "@clip", "").act(":clips", Value::Null), Item::new(if dark { Kind::KeyOn } else { Kind::Key }, "@moon", "").act("theme.set_dark", json!({ "on": !dark })), Item::new(Kind::Key, "@power", "").act(":power", Value::Null)])));
+        let none = vec![];
+        let tray: Vec<Item> = e.st["tray"].as_array().unwrap_or(&none).iter().take(6).map(|i| Item::new(Kind::Key, i["icon"].as_str().unwrap_or(""), "").act(":tray", i.clone())).collect();
+        if !tray.is_empty() { l.push(("tray".into(), pill(tray))); }
+        l
+    }
+    fn sprite(&mut self, i: usize, e: &Env) {
+        let p = &mut self.pieces[i];
+        let hover = match &self.hover { Hover::Piece(id, n) if *id == p.id => Some(*n), _ => None };
+        let turned = p.look.shape == Shape::Pill && !(self.mode == Peek && p.look.items[0].kind == Kind::Note);
+        let mut ic = e.icons.borrow_mut();
+        // With the keyboard the blade gets a frame too, because there is no pointer to show the way.
+        let framed = self.keyed && hover.is_some();
+        let key = (hover, e.theme.age * 2 + framed as u32, ic.age);
+        if p.sprite.is_none() || p.key != key { p.sprite = sprite(&if framed { Look { lit: true, ..p.look.clone() } } else { p.look.clone() }, &e.theme, &mut ic, hover, self.scale * if turned { 2.0 } else { 1.0 }); p.key = key; }
+    }
+
+    fn step(&mut self, dt: f64) -> bool {
+        let mut busy = false;
+        for k in 0..N { busy |= self.s[k].step(match k { B => 46.0, M => 13.0, _ => self.om }, 2.0, dt, match k { B => 0.02, P1..=P4 | M => 0.002, _ => 0.05 }); }
+        for p in &mut self.pieces {
+            if p.wait > 0.0 { p.wait -= dt; busy = true; continue }
+            let (om, damp) = if p.live { (27.0, 1.75) } else { (34.0, 2.0) };
+            for k in 0..4 { busy |= p.s[k].step(om, damp, dt, if k == 3 { 0.004 } else { 0.06 }); }
+        }
+        self.pieces.retain(|p| p.live || p.s[3].c > 0.04);
+        busy
+    }
+
+    /// One frame. Called when something changed or the compositor is ready for the next picture.
+    pub fn tick(&mut self, e: &Env) {
+        self.dirty = false;
+        if !self.dot.as_ref().is_some_and(|d| d.ready) { return; }
+        let begin = Instant::now();
+        let shown = self.open || self.peek || self.roll;
+        if shown && self.fan.is_none() {
+            let (cx, cy) = (self.s[X].c, self.s[Y].c);
+            let q = if self.open || self.peek { REACH } else { WHEEL };
+            let (x0, y0) = ((cx - q).max(0.0).floor(), (cy - q).max(0.0).floor());
+            let (x1, y1) = ((cx + q).min(self.w), (cy + q).min(self.h));
+            self.org = (x0, y0);
+            self.fan = Some(Surf::new(&e.g, Id(self.id, Part::Fan, e.serial()), &self.out, Some((x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32)), self.open));
+            self.touch(e);
+            return;
+        }
+        if self.fan.as_ref().is_some_and(|f| !f.ready) { return; }
+        let dt = if self.run { (begin - self.last).as_secs_f64().min(0.034) } else { 0.016 };
+        self.last = begin;
+        for i in 0..self.pieces.len() { if self.pieces[i].live { self.sprite(i, e); } }
+        let moving = self.step(dt);
+        self.run = moving;
+        let done = !shown && self.pieces.is_empty() && [P1, P2, P3, P4].iter().all(|k| self.s[*k].c == 0.0);
+        if let Some(mut f) = self.fan.take() {
+            if !done {
+                let ok = f.paint(&e.g, self.scale, moving, None, |cr| self.draw_fan(cr, e));
+                self.waiting = ok && moving;
+                self.dirty = !ok;
+                self.fan = Some(f);
+                self.count(begin);
+                return;
+            }
+            // The small surface takes over first, so the dot never disappears for a frame.
+            self.drawn.0.clear();
+            self.draw_small(e, moving);
+            drop(f);
+            for p in &mut self.pieces { p.sprite = None; }
+            unsafe { libc::malloc_trim(0); }
+            self.waiting = moving;
+            self.count(begin);
+            return;
+        }
+        self.waiting = self.draw_small(e, moving) && moving;
+        // Nothing visible changed, so no frame was asked for. Try again soon instead of stopping halfway.
+        if moving && !self.waiting { e.later(self.id, 16, T::Again); }
+        self.count(begin);
+    }
+    fn count(&mut self, t: Instant) { self.frames += 1; self.cost += t.elapsed().as_secs_f64() * 1000.0; }
+    /// The dot at rest or on the move. Moving it only sends a new position, the picture stays the same.
+    fn draw_small(&mut self, e: &Env, frame: bool) -> bool {
+        let Some(mut d) = self.dot.take() else { return false };
+        let at = (self.s[X].c.round() as i32 - BOX / 2, self.s[Y].c.round() as i32 - BOX / 2);
+        let moved = at != self.posted;
+        if moved { d.ls.set_margin(at.1, 0, 0, at.0); self.posted = at; }
+        let look = (self.s[R..=B].iter().map(|s| (s.c * 20.0).round() as i32).collect::<Vec<_>>(), self.label(e), e.theme.age * 2 + (self.sig == "ask") as u32);
+        let mut sent = true;
+        if look != self.drawn {
+            if !self.held { d.region(&e.g, &[self.spot_box()]); }
+            sent = d.paint(&e.g, self.scale, frame, Some([BOX / 2 - 30, 60]), |cr| self.draw_dot(cr, e, BOX as f64 / 2.0, BOX as f64 / 2.0));
+            if sent { self.drawn = look } else { self.dirty = true; d.commit(&e.g, frame); sent = true; }
+        } else if moved { d.commit(&e.g, frame); } else { sent = false; }
+        self.dot = Some(d);
+        sent
+    }
+    /// Which part of the fan surface takes clicks: all of it while open, only the pieces for a message that came by itself.
+    pub fn touch(&self, e: &Env) {
+        let Some(f) = &self.fan else { return };
+        if self.open { return f.region(&e.g, &[[0, 0, f.w, f.h]]); }
+        // The workspace wheel is only for looking at. Clicks and drags go to the dot below it.
+        if !self.peek { return f.region(&e.g, &[]); }
+        let (cx, cy) = (self.s[X].t - self.org.0, self.s[Y].t - self.org.1);
+        let mut r = vec![[cx as i32 - 26, cy as i32 - 26, 52, 52]];
+        for p in self.pieces.iter().filter(|p| p.live) { if let Some(s) = &p.sprite {
+            // A blade may lie at any angle, so it is covered with a row of squares.
+            let (a, half) = (p.s[2].t * DEG, s.h / 2.0);
+            let n = ((s.w - s.h) / (s.h / 2.0)).ceil().max(0.0);
+            for k in 0..=n as i32 {
+                let q = (half + if n > 0.0 { k as f64 * (s.w - s.h) / n } else { 0.0 }) * p.side;
+                r.push([(p.s[0].t - self.org.0 + a.cos() * q - half) as i32, (p.s[1].t - self.org.1 + a.sin() * q - half) as i32, s.h as i32, s.h as i32]);
+            }
+        } }
+        f.region(&e.g, &r);
+    }
+
+    fn draw_dot(&self, cr: &Context, e: &Env, cx: f64, cy: f64) {
+        let (s, t) = (|k: usize| self.s[k].c, &e.theme);
+        cr.new_path();
+        cr.arc(cx, cy, s(R) + 0.5, 0.0, 2.0 * PI);
+        ink(cr, t.solid);
+        let _ = cr.fill_preserve();
+        ink(cr, mix(t.solid, t.line, 0.6));
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+        ink(cr, if self.sig == "ask" { t.alert } else { t.accent });
+        let b = s(B).clamp(0.12, 1.2);
+        for (x, y, w, h) in [(AX, AY, AW, AH), (BX, BY, BW, BH)] { let (w, h) = (s(w).max(0.0), (s(h) * b).max(0.0)); round(cr, cx + s(x) - w / 2.0, cy + s(y) - h / 2.0, w, h, [20.0; 4]); let _ = cr.fill(); }
+        let k = s(TS);
+        if k > 0.2 {
+            let l = self.label(e);
+            let (mut l, mut px) = (l, 15.0 * k);
+            // With the colon face the two dots stand in for the colon, so the text leaves a gap there.
+            if e.face() == "colon" && self.flash.is_empty() && self.sig.is_empty() { l = l.replace(':', "\u{2002}"); } else if l.chars().count() > 5 { px = 11.5 * k; }
+            e.labels.borrow_mut().put(cr, &t.font, &l, (cx, (cy + s(TY)).round()), (px * 8.0).round() / 8.0, 1.0, self.scale, t.ink);
+        }
+    }
+    fn arc(&self, cr: &Context, r: f64, d0: f64, d1: f64, p: f64, w: f64, c: Rgb) {
+        let f = |d: f64| self.mid + self.dir * d * DEG * p.min(1.0);
+        let (a, b) = (f(d0), f(d1));
+        cr.new_path();
+        cr.arc(self.s[X].c - self.org.0, self.s[Y].c - self.org.1, r.max(1.0), a.min(b), a.max(b));
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_width(w.max(0.1));
+        ink(cr, c);
+        let _ = cr.stroke();
+    }
+    fn spot(&self, deg: f64, r: f64, p: f64) -> (f64, f64) { let a = self.mid + self.dir * deg * DEG * p.min(1.0); (self.s[X].c - self.org.0 + a.cos() * r, self.s[Y].c - self.org.1 + a.sin() * r) }
+    fn draw_fan(&self, cr: &Context, e: &Env) {
+        let (t, g, s) = (&e.theme, self.g, |k: usize| self.s[k].c);
+        let (cx, cy) = (s(X) - self.org.0, s(Y) - self.org.1);
+        let ic = &mut *e.icons.borrow_mut();
+        let mut labels = e.labels.borrow_mut();
+        let fade = |o: f64, f: &mut dyn FnMut()| { if o >= 0.99 { f() } else if o > 0.01 { cr.push_group(); f(); if cr.pop_group_to_source().is_ok() { let _ = cr.paint_with_alpha(o); } } };
+        let band = |r: f64, a: f64, b: f64, w: f64, p: f64| if p > 0.01 { self.arc(cr, r * g * p, a, b, p, w * g * p, t.line); self.arc(cr, r * g * p, a, b, p, (w * g - 2.0) * p, t.raised); };
+        // Workspaces: the wide arc, with an amber mark that slides to the current one.
+        let p = s(P2);
+        band(WIDE, outer(0.0), outer(9.0), 36.0, p);
+        if p > 0.1 {
+            let r = WIDE * g * p;
+            let (mx, my) = self.spot(outer(s(M)), r, p);
+            cr.new_path(); cr.arc(mx, my, 12.5 * g * p.min(1.1), 0.0, 2.0 * PI); ink(cr, t.accent); let _ = cr.fill();
+            let none = vec![];
+            for (i, w) in self.desk["list"].as_array().unwrap_or(&none).iter().enumerate().take(10) {
+                let (x, y) = self.spot(outer(i as f64), r, p);
+                let here = (i as f64 - s(M)).abs() < 0.5;
+                let k = g * p.min(1.1);
+                if self.hover == Hover::Space(i) && !here { cr.new_path(); cr.arc(x, y, 12.0 * k, 0.0, 2.0 * PI); ink(cr, t.hover); let _ = cr.fill(); }
+                if self.keyed && self.hover == Hover::Space(i) { cr.new_path(); cr.arc(x, y, 14.0 * k, 0.0, 2.0 * PI); ink(cr, t.ink); cr.set_line_width(2.0 * k); let _ = cr.stroke(); }
+                match w["app"].as_str().filter(|a| !a.is_empty()) {
+                    Some(a) => icon(cr, ic, &apps::icon_for(&e.apps, a), x, y, 15.0 * k, if here { t.on_accent } else { t.ink }),
+                    None => { cr.new_path(); cr.arc(x, y, 2.0 * k, 0.0, 2.0 * PI); ink(cr, if here { t.on_accent } else { t.mute }); let _ = cr.fill(); }
+                }
+            }
+        }
+        // Status: the narrow arc.
+        let p = s(P1);
+        band(82.0, INNER[0].1, INNER[3].1, 44.0, p);
+        if p > 0.1 {
+            let k = g * p.min(1.1);
+            for (i, (n, d)) in INNER.iter().enumerate() {
+                let (x, y) = self.spot(*d, 82.0 * g * p, p);
+                let (net, a) = (&e.st["network"], &e.st["audio"]);
+                let up = match *n { "wifi" => net["wifi"] == true, "bt" => e.st["bluetooth"]["on"] == true, _ => false };
+                if up || self.hover == Hover::Ring(i) { cr.new_path(); cr.arc(x, y, 18.0 * k, 0.0, 2.0 * PI); ink(cr, if up { if self.hover == Hover::Ring(i) { mix(t.ink, t.raised, 0.15) } else { t.ink } } else { t.hover }); let _ = cr.fill(); }
+                if matches!((*n, self.mode), ("wifi", Net) | ("bt", Blue) | ("bell", Msg)) || self.keyed && self.hover == Hover::Ring(i) { cr.new_path(); cr.arc(x, y, 19.0 * k, 0.0, 2.0 * PI); ink(cr, t.accent); cr.set_line_width(2.5 * k); let _ = cr.stroke(); }
+                let c = if up { t.solid } else { t.ink };
+                match *n {
+                    "vol" => { glyph(cr, if a["muted"] == true || e.vol == 0 { "mute" } else { "sound" }, x, y - 6.5 * k, 16.0 * k, c); labels.put(cr, &t.font, &e.vol.to_string(), if k == 1.0 { (x.round(), (y + 8.0).round()) } else { (x, y + 8.0 * k) }, 13.0, k, self.scale, c); }
+                    "bell" => { glyph(cr, "bell", x, y, 18.0 * k, c); if e.st["notifications"]["list"].as_array().is_some_and(|l| !l.is_empty()) { cr.new_path(); cr.arc(x + 12.0 * k, y - 12.0 * k, 4.5 * k, 0.0, 2.0 * PI); ink(cr, t.accent); let _ = cr.fill(); } }
+                    n => glyph(cr, n, x, y, 18.0 * k, c),
+                }
+            }
+        }
+        // The volume, or the place in a track.
+        let p = s(P3);
+        band(130.0, -SPAN, SPAN, 44.0, p);
+        if p > 0.3 {
+            let share = if self.mode == Media { self.seek.unwrap_or(e.tune(&self.who).map_or(0.0, |t| { let (at, len) = e.played(t); if len > 0.0 { at / len } else { 0.0 } })) } else { e.vol as f64 / 100.0 };
+            let (r, at) = (130.0 * g * p, -SPAN + share * 2.0 * SPAN);
+            self.arc(cr, r, -SPAN, SPAN, p, 6.0, t.line);
+            self.arc(cr, r, -SPAN, at.max(-SPAN + 0.1), p, 6.0, t.ink);
+            let (x, y) = self.spot(at, r, p);
+            cr.new_path(); cr.arc(x, y, 11.0 * p.min(1.1), 0.0, 2.0 * PI); ink(cr, t.accent); let _ = cr.fill();
+        }
+        // Changing workspace: five blades that turn like a wheel. The one in the middle is amber.
+        let p = s(P4);
+        if p > 0.01 { for i in 0..10 {
+            let d = i as f64 - s(M);
+            let (n, near) = (d.abs(), (1.0 - d.abs()).clamp(0.0, 1.0));
+            let o = (2.75 - n).clamp(0.0, 1.0) * (p * 1.6 - 0.5).clamp(0.0, 1.0);
+            if o < 0.02 { continue }
+            let a = self.mid + self.dir * d * 25.0 * DEG * p.min(1.0);
+            let r = (56.0 + 7.0 * near) * p;
+            let k = p.clamp(0.0, 1.1) * (0.9 + 0.1 * near);
+            let _ = cr.save();
+            cr.translate(cx + a.cos() * r, cy + a.sin() * r);
+            cr.rotate(a);
+            cr.scale(k, k);
+            // Fading needs a temporary picture. The clip keeps it as small as the blade.
+            cr.rectangle(-2.0, -14.0, 70.0, 28.0);
+            cr.clip();
+            fade(o, &mut || {
+                round(cr, 0.0, -12.0, 66.0, 24.0, [12.0; 4]);
+                ink(cr, mix(t.raised, t.accent, near));
+                let _ = cr.fill_preserve();
+                ink(cr, mix(t.line, t.accent, near));
+                cr.set_line_width(1.0);
+                let _ = cr.stroke();
+                let c = if near > 0.5 { t.on_accent } else { t.ink };
+                let w = &self.desk["list"][i];
+                for (x, first) in [(18.0, true), (50.0, false)] {
+                    let _ = cr.save();
+                    cr.translate(x, 0.0);
+                    cr.rotate(-a);
+                    if !first { labels.put(cr, &t.font, &w["id"].as_i64().unwrap_or(i as i64 + 1).to_string(), (0.0, 0.0), 15.0, 1.0, self.scale, if near > 0.5 { t.on_accent } else { t.ink }); }
+                    else if let Some(app) = w["app"].as_str().filter(|a| !a.is_empty()) { icon(cr, ic, &apps::icon_for(&e.apps, app), 0.0, 0.0, 15.0, c); }
+                    else { cr.new_path(); cr.arc(0.0, 0.0, 2.0, 0.0, 2.0 * PI); ink(cr, mix(c, t.raised, 0.4)); let _ = cr.fill(); }
+                    let _ = cr.restore();
+                }
+            });
+            let _ = cr.restore();
+        } }
+        for p in &self.pieces {
+            let (Some(sp), o) = (&p.sprite, p.s[3].c.clamp(0.0, 1.0)) else { continue };
+            if o < 0.05 { continue }
+            let _ = cr.save();
+            cr.translate(p.s[0].c - self.org.0, p.s[1].c - self.org.1);
+            if p.s[2].c != 0.0 { cr.rotate(p.s[2].c * DEG); }
+            let k = (0.35 + 0.65 * p.s[3].c) * if p.look.shape == Shape::Pill { g } else { 1.0 };
+            cr.scale(k, k);
+            cr.translate(if p.side < 0.0 { -sp.w } else { 0.0 } - PAD, -sp.h / 2.0 - PAD);
+            cr.scale(1.0 / sp.k, 1.0 / sp.k);
+            if cr.set_source_surface(&sp.img, 0.0, 0.0).is_ok() { let _ = cr.paint_with_alpha((o * 1.4 - 0.1).clamp(0.0, 1.0)); }
+            let _ = cr.restore();
+        }
+        drop(labels);
+        self.draw_dot(cr, e, cx, cy);
+    }
+
+    /// What lies under a point on the monitor, and what a click there does.
+    pub fn hit(&self, x: f64, y: f64) -> (Hover, Option<Act>) {
+        let (dx, dy) = (x - self.s[X].c, y - self.s[Y].c);
+        let r = dx.hypot(dy);
+        if r < 28.0 { return (Hover::Dot, Some((":dot".into(), Value::Null))); }
+        if self.open && self.s[P3].t > 0.0 && (r - 130.0 * self.g).abs() < 26.0 && self.angle(x, y).abs() < SPAN + 9.0 { return (Hover::Dial, None); }
+        let near = |d: f64, q: f64, m: f64| { let (px, py) = self.spot(d, q * self.g, 1.0); (px + self.org.0 - x).hypot(py + self.org.1 - y) < m * self.g };
+        if self.open && !self.card() { for (i, (n, d)) in INNER.iter().enumerate() { if near(*d, 82.0, 20.0) { return (Hover::Ring(i), Some((format!(":{n}"), Value::Null))); } } }
+        if self.open && self.mode == Fan { for i in 0..10 { if near(outer(i as f64), WIDE, 12.6) { return (Hover::Space(i), Some((":space".into(), json!(i)))); } } }
+        for p in self.pieces.iter().filter(|p| p.live) {
+            let Some(s) = &p.sprite else { continue };
+            let (a, k) = (-p.s[2].c * DEG, (0.35 + 0.65 * p.s[3].t) * if p.look.shape == Shape::Pill { self.g } else { 1.0 });
+            let (px, py) = (x - p.s[0].c, y - p.s[1].c);
+            let lx = (px * a.cos() - py * a.sin()) / k + if p.side < 0.0 { s.w } else { 0.0 };
+            let ly = (px * a.sin() + py * a.cos()) / k + s.h / 2.0;
+            if lx < 0.0 || ly < 0.0 || lx > s.w || ly > s.h { continue }
+            for (b, n) in &s.hits { if lx >= b[0] && ly >= b[1] && lx <= b[0] + b[2] && ly <= b[1] + b[3] { if let Some(a) = &p.look.items[*n].act { return (Hover::Piece(p.id.clone(), *n), Some(a.clone())); } } }
+            return (Hover::Piece(p.id.clone(), usize::MAX), Some((":none".into(), Value::Null)));
+        }
+        (Hover::None, None)
+    }
+    /// Degrees from the middle of the fan, growing in reading direction.
+    fn angle(&self, x: f64, y: f64) -> f64 { let a = (y - self.s[Y].c).atan2(x - self.s[X].c) - self.mid; a.sin().atan2(a.cos()) * self.dir / DEG }
+    /// Where on the dial a point is, from 0 to 1.
+    pub fn share(&self, x: f64, y: f64) -> f64 { ((self.angle(x, y) + SPAN) / (2.0 * SPAN)).clamp(0.0, 1.0) }
+    /// Everything the keyboard can reach, with its place on the monitor.
+    fn stops(&self) -> Vec<(Hover, Act, f64, f64)> {
+        let (cx, cy) = (self.s[X].t, self.s[Y].t);
+        let on = |deg: f64, r: f64| { let a = self.mid + self.dir * deg * DEG; (cx + a.cos() * r * self.g, cy + a.sin() * r * self.g) };
+        let mut l = vec![];
+        for p in self.pieces.iter().filter(|p| p.live) {
+            let Some(s) = &p.sprite else { continue };
+            let (a, k) = (p.s[2].t * DEG, (0.35 + 0.65 * p.s[3].t) * if p.look.shape == Shape::Pill { self.g } else { 1.0 });
+            for (b, n) in &s.hits { if let Some(act) = p.look.items[*n].act.clone().filter(|a| a.0 != ":none") {
+                let (x, y) = ((b[0] + b[2].min(s.w - b[0]) / 2.0 - if p.side < 0.0 { s.w } else { 0.0 }) * k, (b[1] + b[3] / 2.0 - s.h / 2.0) * k);
+                l.push((Hover::Piece(p.id.clone(), *n), act, p.s[0].t + x * a.cos() - y * a.sin(), p.s[1].t + x * a.sin() + y * a.cos()));
+            } }
+        }
+        if self.mode == Fan { for i in 0..10 { let (x, y) = on(outer(i as f64), WIDE); l.push((Hover::Space(i), (":space".into(), json!(i)), x, y)); } }
+        if !self.card() { for (i, (n, d)) in INNER.iter().enumerate() { let (x, y) = on(*d, 82.0); l.push((Hover::Ring(i), (format!(":{n}"), Value::Null), x, y)); } }
+        l
+    }
+    /// What Enter does to the thing chosen with the keyboard.
+    pub fn chosen(&self) -> Option<Act> { if !self.keyed { return None; } self.stops().into_iter().find(|s| s.0 == self.hover).map(|s| s.1) }
+    /// Moves the choice to the nearest thing in a direction, or with (0, n) one further in the row.
+    pub fn choose(&mut self, dx: f64, dy: f64, step: i64) {
+        let l = self.stops();
+        if l.is_empty() { return; }
+        let now = l.iter().position(|s| self.keyed && s.0 == self.hover);
+        let i = if step != 0 { now.map_or(if step > 0 { 0 } else { l.len() - 1 }, |i| (i as i64 + step).rem_euclid(l.len() as i64) as usize) } else {
+            let (x, y) = now.map_or((self.s[X].t, self.s[Y].t), |i| (l[i].2, l[i].3));
+            let far = |s: &(Hover, Act, f64, f64)| { let (a, b) = (s.2 - x, s.3 - y); let along = a * dx + b * dy; (along > 5.0).then(|| along + 2.2 * (a * dy - b * dx).abs()) };
+            let best = (0..l.len()).filter_map(|i| Some((far(&l[i])?, i))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1);
+            // The first press always finds something, even if it points away from the fan.
+            match (best, now) { (Some(b), _) => b, (_, Some(n)) => n, _ => (0..l.len()).min_by(|a, b| (l[*a].2 - x).hypot(l[*a].3 - y).total_cmp(&(l[*b].2 - x).hypot(l[*b].3 - y))).unwrap_or(0) }
+        };
+        (self.keyed, self.hover) = (true, l[i].0.clone());
+        self.glance(l[i].2, l[i].3);
+    }
+    /// Looks toward a point.
+    pub fn glance(&mut self, x: f64, y: f64) { let (dx, dy) = (x - self.s[X].c, y - self.s[Y].c); let d = dx.hypot(dy).max(1.0); self.look = (dx / d * 4.5, dy / d * 3.0); }
+    /// First the way the wheel turns, then at the blade that landed.
+    pub fn look_turn(&mut self, landed: bool) { let (c, n) = (self.mid.cos(), self.mid.sin()); let k = self.dir * self.turn; self.look = if landed { (c * 4.5, n * 3.0) } else { (-n * k * 4.5, c * k * 3.0) }; }
+}
+/// Which way round to lay things out, so that they read from top to bottom or left to right.
+fn flip(a: f64) -> f64 { if a.sin() > 0.01 || (a.sin().abs() < 0.01 && a.cos() < 0.0) { -1.0 } else { 1.0 } }
+
+/// Today, in days since 1970.
+pub fn today() -> i64 { let t = crate::ui::clock(); days(t.tm_year as i64 + 1900, t.tm_mon as i64 + 1, t.tm_mday as i64) }
+/// A time in a track: 3:07, or 1:02:09.
+fn span(s: f64) -> String { let s = s.max(0.0) as u64; if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
+fn pill(items: Vec<Item>, max: f64) -> Look { Look { shape: Shape::Pill, items, width: None, max, tail: 0, lit: false } }
+fn notes(e: &Env) -> &[Value] { e.st["notifications"]["list"].as_array().map_or(&[], |a| a) }
+fn heading(n: &Value) -> &str { n["title"].as_str().filter(|t| !t.is_empty()).or(n["app"].as_str()).unwrap_or("Message") }
+/// A message on a blade.
+fn note(n: &Value, e: &Env, lines: usize, max: f64) -> (String, Look) {
+    let s = |k: &str| n[k].as_str().unwrap_or("");
+    let icon = if s("icon").starts_with('/') { s("icon").to_string() } else { apps::icon_for(&e.apps, if s("icon").is_empty() { s("app") } else { s("icon") }) };
+    let mut i = Item::new(Kind::Note, &icon, heading(n).replace('\n', " ")).note(s("body").split_whitespace().collect::<Vec<_>>().join(" ")).act(":note", json!(n["id"]));
+    i.at = lines;
+    (format!("m{}", n["id"]), pill(vec![i], max))
+}
+/// What can be done with a message: open it, its own buttons, dismiss it.
+fn answers(n: &Value) -> Vec<Item> {
+    let id = &n["id"];
+    let go = |a: &Value, icon: &str, t: &str| Item::new(Kind::Text, icon, t).act("notification.act", json!({ "id": id, "key": a["key"] }));
+    let l: Vec<&Value> = n["actions"].as_array().into_iter().flatten().collect();
+    let mut v: Vec<Item> = l.iter().filter(|a| a["key"] == "default").map(|a| go(a, "", "Open")).collect();
+    v.extend(l.iter().filter(|a| a["key"] != "default").take(3).map(|a| go(a, "", a["label"].as_str().unwrap_or(""))));
+    v.push(Item::new(Kind::Text, "@close", "Dismiss").act("notification.close", json!({ "id": id })));
+    v
+}

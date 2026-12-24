@@ -1,0 +1,11 @@
+# only the sources, not what a run leaves behind
+*
+!.gitignore
+!*.py
+!*.sh
+!*.lua
+!vp.c
+!vp.h
+!vpc.c
+!stub/
+!stub/xdg-open

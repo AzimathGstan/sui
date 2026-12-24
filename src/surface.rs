@@ -1,0 +1,96 @@
+//! Layer surfaces with shared-memory buffers. No GPU library: the compositor only gets finished pictures.
+use crate::ui::Ui;
+use cairo::{Context, Format, ImageSurface, Operator};
+use std::{os::fd::{AsFd, FromRawFd, OwnedFd}, sync::{atomic::{AtomicBool, Ordering::*}, Arc}};
+use wayland_client::{protocol::{wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_output::WlOutput, wl_shm::{Format as Px, WlShm}, wl_surface::WlSurface}, QueueHandle};
+use wayland_protocols::wp::{fractional_scale::v1::client::{wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::WpFractionalScaleV1}, viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter}};
+use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1}, zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1}};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Part { Dot, Fan, Catch, Wall }
+/// Which surface an event belongs to. The last number tells a new surface from an old one with the same role.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Id(pub u32, pub Part, pub u32);
+
+pub struct Tools { pub qh: QueueHandle<Ui>, pub comp: WlCompositor, pub shm: WlShm, pub shell: ZwlrLayerShellV1, pub view: WpViewporter, pub frac: Option<WpFractionalScaleManagerV1> }
+
+pub struct Buf { pub b: WlBuffer, ptr: *mut u8, len: usize, pub w: i32, pub h: i32, pub stride: i32, pub free: Arc<AtomicBool> }
+impl Buf {
+    pub fn new(t: &Tools, w: i32, h: i32, stride: i32, px: Px) -> Option<Self> {
+        let len = (stride as usize).checked_mul(h as usize).filter(|l| *l > 0)?;
+        unsafe {
+            let fd = libc::memfd_create(c"sui".as_ptr(), libc::MFD_CLOEXEC);
+            if fd < 0 { return None; }
+            let fd = OwnedFd::from_raw_fd(fd);
+            if libc::ftruncate(std::os::fd::AsRawFd::as_raw_fd(&fd), len as i64) < 0 { return None; }
+            let ptr = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, std::os::fd::AsRawFd::as_raw_fd(&fd), 0);
+            if ptr == libc::MAP_FAILED { return None; }
+            let pool = t.shm.create_pool(fd.as_fd(), len as i32, &t.qh, ());
+            let free = Arc::new(AtomicBool::new(true));
+            let b = pool.create_buffer(0, w, h, stride, px, &t.qh, free.clone());
+            pool.destroy();
+            Some(Buf { b, ptr: ptr.cast(), len, w, h, stride, free })
+        }
+    }
+    pub fn bytes(&self) -> &[u8] { unsafe { std::slice::from_raw_parts(self.ptr, self.len) } }
+}
+impl Drop for Buf { fn drop(&mut self) { self.b.destroy(); unsafe { libc::munmap(self.ptr.cast(), self.len); } } }
+
+pub struct Surf { pub id: Id, pub wl: WlSurface, pub ls: ZwlrLayerSurfaceV1, vp: WpViewport, fs: Option<WpFractionalScaleV1>, pub w: i32, pub h: i32, pub ready: bool, bufs: Vec<Buf> }
+impl Surf {
+    /// `at` is the top left corner on the monitor. `None` covers the whole monitor.
+    pub fn new(t: &Tools, id: Id, out: &WlOutput, at: Option<(i32, i32, i32, i32)>, keys: bool) -> Self {
+        let wl = t.comp.create_surface(&t.qh, id);
+        let (name, layer) = match id.1 { Part::Dot => ("sui-dot", Layer::Overlay), Part::Fan => ("sui-fan", Layer::Overlay), Part::Catch => ("sui-catch", Layer::Overlay), Part::Wall => ("sui-wallpaper", Layer::Background) };
+        let ls = t.shell.get_layer_surface(&wl, Some(out), layer, name.into(), &t.qh, id);
+        ls.set_exclusive_zone(-1);
+        let (mut w, mut h) = (0, 0);
+        match at {
+            Some((x, y, ww, hh)) => { (w, h) = (ww, hh); ls.set_anchor(Anchor::Top | Anchor::Left); ls.set_size(w as u32, h as u32); ls.set_margin(y, 0, 0, x); }
+            None => ls.set_anchor(Anchor::all()),
+        }
+        ls.set_keyboard_interactivity(if keys { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
+        let vp = t.view.get_viewport(&wl, &t.qh, ());
+        let fs = t.frac.as_ref().map(|f| f.get_fractional_scale(&wl, &t.qh, id));
+        wl.commit();
+        Surf { id, wl, ls, vp, fs, w, h, ready: false, bufs: vec![] }
+    }
+    pub fn region(&self, t: &Tools, r: &[[i32; 4]]) {
+        let g = t.comp.create_region(&t.qh, ());
+        for [x, y, w, h] in r { g.add(*x, *y, *w, *h); }
+        self.wl.set_input_region(Some(&g));
+        g.destroy();
+    }
+    /// Draws a new picture. With `only` (start and size) nothing outside that square is painted or sent. Returns false if every buffer is still in use by the compositor.
+    pub fn paint(&mut self, t: &Tools, scale: f64, frame: bool, only: Option<[i32; 2]>, f: impl FnOnce(&Context)) -> bool {
+        let (w, h) = if self.id.1 == Part::Catch { (1, 1) } else { ((self.w as f64 * scale).ceil() as i32, (self.h as f64 * scale).ceil() as i32) };
+        self.bufs.retain(|b| (b.w, b.h) == (w, h));
+        let i = match self.bufs.iter().position(|b| b.free.load(Acquire)) {
+            Some(i) => i,
+            None if self.bufs.len() < 3 => match Buf::new(t, w, h, w * 4, Px::Argb8888) { Some(b) => { self.bufs.push(b); self.bufs.len() - 1 } None => return false },
+            None => return false,
+        };
+        let b = &self.bufs[i];
+        // Safe because the surface is finished before the buffer can go away.
+        let Ok(s) = (unsafe { ImageSurface::create_for_data_unsafe(b.ptr, Format::ARgb32, w, h, b.stride) }) else { return false };
+        if let Ok(cr) = Context::new(&s) {
+            if let Some([a, n]) = only { cr.scale(scale, scale); cr.rectangle(a as f64, a as f64, n as f64, n as f64); cr.clip(); cr.identity_matrix(); }
+            cr.set_operator(Operator::Clear);
+            let _ = cr.paint();
+            cr.set_operator(Operator::Over);
+            cr.scale(scale, scale);
+            f(&cr);
+        }
+        s.finish();
+        b.free.store(false, Release);
+        self.wl.attach(Some(&b.b), 0, 0);
+        match only { Some([a, n]) => { let q = |v: i32| (v as f64 * scale).floor() as i32; self.wl.damage_buffer(q(a), q(a), q(n) + 2, q(n) + 2) } None => self.wl.damage_buffer(0, 0, w, h) }
+        self.vp.set_destination(self.w, self.h);
+        self.commit(t, frame);
+        true
+    }
+    pub fn commit(&self, t: &Tools, frame: bool) { if frame { self.wl.frame(&t.qh, self.id); } self.wl.commit(); }
+    /// Gives memory back once the compositor has taken its own copy.
+    pub fn trim(&mut self) { if self.bufs.iter().all(|b| b.free.load(Acquire)) { self.bufs.clear(); } }
+}
+impl Drop for Surf { fn drop(&mut self) { if let Some(f) = &self.fs { f.destroy(); } self.vp.destroy(); self.ls.destroy(); self.wl.destroy(); } }

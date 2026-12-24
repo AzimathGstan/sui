@@ -1,0 +1,26 @@
+[package]
+name = "sui"
+version = "0.1.0"
+edition = "2021"
+description = "Simple Unified Interactive: a small desktop shell"
+
+[dependencies]
+cairo-rs = { version = "0.22", features = ["png"] }
+pango = "0.22"
+pangocairo = "0.22"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+xkbcommon = { version = "0.9", features = ["wayland"] }
+libpulse-binding = "2"
+dbus = "0.9"
+dbus-crossroads = "0.5"
+serde_json = "1"
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
