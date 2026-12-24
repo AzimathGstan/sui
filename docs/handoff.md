@@ -52,12 +52,15 @@ The unbind removes only the `ii` search. The bindings `ii` uses to show workspac
 - `leak3` with the ring calendar: 41 MB at start, 44 MB after 44 openings, peak 46 MB.
 - After the calendar became a ring (2026-12-25): `cal_test` 36 of 36, and `ui_test`, `win_test`, `note_test`, `pick_test`, `radio_test`, `nine_test`, `nine2_test`, `drag_test` and `agent_test` without a failure. `pol_test` started two requests at once and expected them in order, so it failed now and then. It now waits in between, and passes 19 of 19.
 - With the cat avatars (2026-12-25): `face_test` 10 of 10, and all the suites above again. Idle CPU side by side, two monitors, 45 seconds: 0.14% with the eyes, 0.20% with the cat.
+- With the S-shaped tail and the wallpaper fix (2026-12-25): every suite except `daemon_test`, without a new failure. Memory 44 MB after 44 openings, peak 46 MB. Idle CPU side by side: 0.18% with the eyes, 0.16% with the cat, so no difference.
+- The wallpaper did not show when its folder ended in "d", "o" or "x": `magick` reads `%d` in a file name as a number. Fixed, and `wall_test` checks it.
+- With the battery and the curled-up cat (2026-12-25): every suite again, with `bat_test` new.
 - `daemon_test` was not run there.
 
 ## Not tested
 
 - A **correct** password with the real polkit. Only refusing was tried there. The user should close `ii`, run `pkexec true` and type the password once. Never send a wrong one: three lock the account (`pam_faillock`).
-- Joining a real Wi-Fi network, pairing a real device, wallpaper, Chinese input through fcitx, suspend and resume, the 24-hour memory run.
+- Joining a real Wi-Fi network, pairing a real device, Chinese input through fcitx, suspend and resume, the 24-hour memory run.
 - What happens on the desktop when `ii` is off. It was only read from its config: its shortcuts fall back to `fuzzel` and `wlogout`, and `hypridle` to `hyprlock`.
 
 ## On the new computer
@@ -81,7 +84,7 @@ bash nest_down.sh               # at the end
 
 | Suite | Needs |
 |---|---|
-| `fan_test`, `cal_test`, `face_test`, `pick_test`, `agent_test`, `radio_test`, `ui_test`, `win_test`, `nine_test`, `nine2_test`, `drag_test` | `. ./up.sh` |
+| `bat_test` (over a minute), `fan_test`, `cal_test`, `face_test`, `wall_test`, `pick_test`, `agent_test`, `radio_test`, `ui_test`, `win_test`, `nine_test`, `nine2_test`, `drag_test` | `. ./up.sh` |
 | `note_test` | `. ./up.sh note` |
 | `pol_test` (over a minute) | `touch pol.held` before `. ./up.sh`, `rm pol.held` after it |
 | `daemon_test` | `dbus-run-session -- python3 daemon_test.py` |

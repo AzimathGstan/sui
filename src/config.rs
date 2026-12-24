@@ -5,7 +5,7 @@ use serde_json::{json, Map, Value};
 pub fn path() -> std::path::PathBuf { config_dir().join("config.json") }
 
 /// The avatars of the dot, with the names people see.
-pub const FACES: [(&str, &str); 5] = [("eyes", "Eyes"), ("cat", "Cat"), ("black_cat", "Black cat"), ("colon", "Big clock"), ("hands", "Clock hands")];
+pub const FACES: [(&str, &str); 6] = [("eyes", "Eyes"), ("cat", "Cat"), ("black_cat", "Black cat"), ("curled_cat", "Curled-up cat"), ("colon", "Big clock"), ("hands", "Clock hands")];
 
 pub fn defaults() -> Value {
     json!({

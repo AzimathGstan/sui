@@ -1,19 +1,120 @@
 # sui
 
-**Simple Unified Interactive**: a shell that gives one consistent interaction
-UI and interface across operating systems, with Linux as the most important
-target.
+**Your desktop bar, folded into a dot.** With a cat, if you like.
 
-## Goals
+![A desktop with a terminal, and in the corner a small cat with a fan of round controls around it](docs/pictures/desktop.png)
 
-- **One interaction model.** The same UI and the same interface everywhere,
-  rather than a different set of tools per desktop or OS.
-- **Linux first.** Other systems matter, but Linux leads.
-- **General by design.** The first practical use is replacing an existing
-  Quickshell (`qs`) based desktop flow on Hyprland. That is a use case to
-  satisfy, not the definition of the project: nothing in the core should assume
-  Quickshell, Hyprland, or a particular compositor.
+sui (*Simple Unified Interactive*) is a small desktop shell for Hyprland on Linux. There is no bar, no panel and no dock. There is one dot, 52 pixels wide, that shows the time, looks around, and gets out of your way when a window needs its corner. Press a key and everything a bar would hold fans out around it. Start typing and it becomes a launcher you can talk to.
 
-## Status
+The same dot serves three kinds of users: you, your scripts, and AI agents. All of them use the same 44 actions, and an agent has to ask you before it does anything risky.
 
-Planning. No code yet. See [the design](docs/design.md) and its version 1 budget.
+## A look around
+
+| | |
+|---|---|
+| ![A search box beside the dot offering to set the volume to 65](docs/pictures/chat.png) | ![Round days in a ring around the cat, with today in amber](docs/pictures/calendar.png) |
+| **Just type.** `volume 65`, `12*8`, an app, or a web search. | **The calendar is a ring.** `W` and `S` turn it. |
+| ![Wi-Fi networks as blades of a fan](docs/pictures/wifi.png) | ![A track with its cover, buttons and a round seek bar](docs/pictures/media.png) |
+| **Wi-Fi and Bluetooth.** The list turns like a wheel. | **Music.** Drag along the arc to seek. |
+| ![A message beside the dot with its buttons fanned out](docs/pictures/message.png) | ![The dot asks whether an agent may close a window, with Deny highlighted](docs/pictures/ask.png) |
+| **Messages** bring their buttons along. | **Agents ask first.** Enter means *Deny*. |
+
+Also in there: workspaces, volume, battery, clipboard history, tray icons, screenshots, dark mode, a power menu and password prompts.
+
+### Pick a face
+
+![Six faces: eyes, a light cat, a black cat, a curled-up cat, a big clock and clock hands](docs/pictures/faces.png)
+
+Type `avatar` at the dot, or run `sui call dot.set_face --name black_cat`. The cats blink, swing their tails, and are happy when you point at them. When the battery runs low, the eyes turn red. The last face is a clock without numbers: the big dot is the hour, the small one the minute.
+
+## Small on purpose
+
+| | |
+|---|---|
+| Memory | **about 45 MB**, every loaded library counted in full, plus swap |
+| GPU memory | **none.** It draws in software and loads no GPU driver |
+| CPU while idle | about 0.2% of one core awake, nothing measurable asleep |
+| Code | under 5,000 lines of Rust, no UI toolkit |
+
+Measured on two monitors with Hyprland 0.56 and 0.57. The 24-hour run is still to come.
+
+## Try it
+
+You need Hyprland, Rust, and the libraries `cairo`, `pango`, `wayland`, `libxkbcommon`, `libpulse` and `dbus`.
+
+```sh
+git clone https://github.com/AzimathGstan/sui.git
+cd sui
+cargo build --release
+target/release/sui daemon
+```
+
+It runs beside the bar you have now, so you can look at it without changing anything. Messages, the tray and password prompts stay with your current shell until you close that one.
+
+To open the dot by tapping Super, in a Lua config for Hyprland:
+
+```lua
+hl.bind("SUPER + SUPER_L", hl.dsp.exec_cmd("/path/to/sui call dot.toggle"), { release = true })
+```
+
+Some features use other programs when they are installed: NetworkManager, BlueZ, `cliphist` and `wl-clipboard` (clipboard history), `grim` and `slurp` (screenshots), `imagemagick` and `rsvg-convert` (pictures and icons), and `hyprlock`.
+
+### Keys
+
+Everything works without a mouse.
+
+| Key | Does |
+|---|---|
+| Arrows, `Tab` | Move between things |
+| `Enter`, `Shift` + `Enter` | Click, right click |
+| `Backspace`, `Escape` | Back, close |
+| `Ctrl` + arrows | Move the dot |
+| Any letter | Start typing to it |
+
+## For scripts and agents
+
+```sh
+sui list                                   # every action
+sui call audio.set_volume --level 40       # run one
+sui get audio.level                        # read the state
+sui watch                                  # follow changes as they happen
+printf 'red\ngreen\nblue\n' | sui pick --prompt 'Which colour?'
+```
+
+`sui mcp` offers the same actions to an AI agent through the [Model Context Protocol](https://modelcontextprotocol.io):
+
+```json
+{ "mcpServers": { "sui": { "command": "/path/to/sui", "args": ["mcp"] } } }
+```
+
+Everyday things, like changing the volume or opening a program, just happen. Closing a window, reading your clipboard, joining a network or shutting down wait for your answer at the dot, and no answer means no. What was done, and by whom, is written to `~/.local/state/sui/actions.log`.
+
+Know the limits. Agents can read window titles and messages without asking, but never password prompts. And the questions only hold back an agent that uses `sui mcp`: one that may also run any command on your computer can go around them.
+
+## Settings
+
+One file, `~/.config/sui/config.json`. It is checked before it is used, and changes apply right away. Everything is optional:
+
+```json
+{
+  "face": "cat",
+  "wallpaper": "~/Pictures/dunes.png",
+  "colors": { "accent": "#fac446" }
+}
+```
+
+## Where it stands
+
+This is version 0.1, young and made for daily use by one person so far. Expect rough edges.
+
+- **It needs Hyprland.** Other compositors are a goal, not a fact.
+- **Not tried on real hardware yet:** joining a new Wi-Fi network, pairing a Bluetooth device, and waking from suspend. They are tested against stand-ins only.
+- **Not built:** screen brightness, a settings panel, weather.
+
+How it works and why: [the design](docs/design.md). How to test it in a hidden desktop: [`tools/nest`](docs/handoff.md#testing-the-dot).
+
+sui has nothing to do with the Sui blockchain. Its command line tool is also called `sui`, so watch out if you use both.
+
+## Licence
+
+[MIT](LICENSE). `tools/nest/vp.h` and `vpc.c` are generated from a Wayland protocol by Josef Gajdusek and carry their own notice.

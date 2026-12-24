@@ -20,6 +20,9 @@ sh(S+' call dot.open --what calendar');time.sleep(1);shot('a5');sh(S+' call dot.
 for k in ('Left','Left'): subprocess.run(['wtype','-M','ctrl','-k',k,'-m','ctrl']);time.sleep(.5)
 sh(S+' call dot.close');time.sleep(1.8);L=(36,764);e,t=px(EAR(L),TAIL(L,1));ok('on the left side the tail is on the right',cream(e) and cream(t),(e,t))
 sh(S+' call dot.set_face --name black_cat');time.sleep(1.5);shot('a7');e,t=px(EAR(L),TAIL(L,1));ok('the black cat is black',all(max(x)<45 for x in(e,t)) and not bg(e),(e,t))
+# the curled-up cat: its head faces the screen, and the desktop shows between its back and its tail
+amber=lambda c:c[0]>220 and 150<c[1]<225 and c[2]<130
+sh(S+' call dot.set_face --name curled_cat');time.sleep(1.5);shot('a9');wait(lambda:amber(px((L[0]+19,L[1]-2))[0]));e,g,b=px((L[0]+19,L[1]-2),(L[0]-1,L[1]-11),(L[0],L[1]+20));ok('the curled-up cat faces right on the left side',amber(e) and bg(g) and not bg(b) and max(b)<45,(e,g,b))
 for f in ('colon','hands','cat','eyes'): sh(S+f' call dot.set_face --name {f}');time.sleep(.6)
 time.sleep(1);p=px(EAR(L),TAIL(L,1),(L[0]+20,L[1]-29),(L[0]+36,L[1]-4));ok('nothing of the cat stays behind',all(map(bg,p)),p)
 # small and out of the way over a fullscreen window
