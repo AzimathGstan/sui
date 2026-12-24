@@ -1,0 +1,157 @@
+# sui design brief (draft, updated 2026-12-24)
+
+Simple Unified Interactive: a small desktop shell with one interface for people, scripts and AI agents. Linux first.
+
+## Rules
+
+1. **Simple first.** A feature gets in only if the shell cannot work without it, or no existing tool does it well.
+2. **One definition per action.** The UI, the command line and agents all use the same list of actions.
+3. **Nothing blocks, nothing polls** where the system can send an event instead.
+4. **Any part may die.** The UI can crash and restart without losing state.
+5. **Platform code stays in adapters.** The core never mentions Hyprland.
+
+## Version 1: ten things
+
+| # | Feature | Notes |
+|---|---|---|
+| 1 | Bar | Workspaces, window title, clock, status |
+| 2 | Launcher | Apps, actions, calculator, and a pipe mode for scripts |
+| 3 | Notifications | Full standard behaviour, or leave it to `swaync` until it is |
+| 4 | On-screen display | Volume, brightness |
+| 5 | Tray | Needed by chat and VPN apps |
+| 6 | Quick controls | Network, Bluetooth, audio, brightness, media |
+| 7 | Power menu | |
+| 8 | Theme and wallpaper | One palette file for the whole system |
+| 9 | Command line and socket | Every action, all state, live events |
+| 10 | One config file | Checked before use, reloads live |
+
+**Handled by existing tools:** lock (`hyprlock`), idle (`hypridle`), clipboard history (`cliphist`), screenshots (`grim`, `slurp`), night light (`hyprsunset`), password prompts (a polkit agent), keyring, login screen. The first five are already installed here. `ii` includes its own polkit support, so replacing `ii` means choosing a separate agent.
+
+**Left out:** AI chat, translation, desktop widgets, dock, live overview, settings window, plugins, to-do and timers, gaming overlays, on-screen keyboard.
+
+**Maybe later:** clipboard and emoji picker, window switcher, keybind help.
+
+## Version 1 budget (2026-12-24)
+
+Strict memory, daemon and UI together. "Measured" means a small mock-up program on this machine, not sui itself.
+
+| Part | MB | Basis |
+|---|---|---|
+| Base: Wayland, D-Bus, drawing, Latin fonts, bar | 23 | measured |
+| Launcher, quick controls, 2 notifications, on-screen display, all open, with 32px icons | +3 | measured |
+| Chinese text with Noto Sans CJK | +8 | measured (WenQuanYi or the default pick: +16 to 18) |
+| Daemon with D-Bus and PipeWire | 8 | 5 measured, rest allowance |
+| Wallpaper, 1920x1080 | 8 | calculated; may drop to 0 if freed after handing it over, untested |
+| Real code, state, growth | 10 | allowance |
+| **Total** | **60** | fail at 80 |
+
+- **Icons:** drawing 80 SVG icons took a helper to 32 MB. It must run in small batches, exit, and cache 32px bitmaps. Run beside the full UI it would break the 80 MB limit, so it runs before the UI on first start.
+- **CPU:** under 0.1% of one core when idle, no redraws when nothing changes. For comparison: Noctalia 0.07%, `ii` 0.09%.
+- **GPU:** 0% when nothing moves. Animations end within 200 ms.
+
+Order: (1) bar, launcher, `audio.set_volume` from UI, command line and agent; (2) notifications, on-screen display, quick controls, power menu; (3) tray, wallpaper, theme. `ii` and `swaync` are only switched off after step 3.
+
+Open: the "dot" interface (ask the user before fixing the UI or agent interface), and a replacement for the password prompts that `ii` shows today.
+
+## Look
+
+**A, Quiet Solid** (recommended): 32px attached bar, solid panels, 1px border, corners 6 and 12, motion 100 to 180 ms, no blur, shadow or bounce.
+
+**B, Square Mono:** square corners, monospace, 26px bar, 2px accent border. The same layout with different theme values, so both can ship.
+
+Whole-system theme: one file with 10 interface colours and 16 terminal colours, in dark and light. It generates the theme for sui, Hyprland borders, the terminal, GTK and Qt, in that order. Minimum contrast is 4.5:1 for text. Qt/KDE is the weakest target. Firefox and Chromium need extra steps.
+
+## Interface
+
+A local socket carrying one JSON message per line, with four operations: `list`, `get`, `call`, `subscribe`. A subscription sends the full state first, then changes.
+
+Each action declares an id, title, description, typed arguments, and whether it only reads or is destructive.
+
+| Who | How they set the volume |
+|---|---|
+| Person | Types "volume" in the launcher, moves the slider |
+| Script | `sui call audio.set_volume --level 40` |
+| Agent | Searches actions, then calls `audio.set_volume` with `{"level": 40}` |
+
+**Agent safety**
+- Destructive actions from an agent wait for your approval on screen, with Deny as the default.
+- Window titles, notification text and clipboard contents are marked as untrusted, because they can carry instructions aimed at an agent.
+- Every change is written to a plain log file.
+- Limit: any program running as you can already control your desktop by other means. This protects against agent mistakes, not malware.
+
+## Structure
+
+One Rust program with three roles:
+
+- `sui daemon`: state, actions, the socket and platform adapters. No graphics.
+- `sui ui`: draws the bar and panels. Can restart at any time.
+- `sui call`, `list`, `get`, `watch`, `mcp`: thin clients.
+
+**Memory rule (hard requirement):** daemon and UI together stay well below 100 MB, counting every loaded library and font in full (RSS, plus swap and GPU memory). Working target 60 MB, automatic fail at 80 MB, peaks included.
+
+**Drawing: no toolkit and no GPU.** sui draws in software with small shared system libraries: `wayland-client`, `cairo`, `pango`, `sd-bus`. The compositor still does blur, shadows and window slides. Measured on this machine, 2026-12-23, before any real UI:
+
+| Approach | Strict memory (RSS) |
+|---|---|
+| Software drawing, bar + panel + D-Bus + Lua | 27 MB, or 45 MB once Chinese/Japanese/Korean text appears |
+| GTK4, software renderer, window not shown | 48 MB |
+| GPU context only (OpenGL), AMD driver only | 78 MB + 29 MB GPU memory |
+| GPU context only (OpenGL), default driver pick | 120 MB + 29 MB GPU memory |
+| GTK4 with GPU renderer | 109-150 MB |
+
+Redrawing a full 480x900 panel in software takes about 0.6 ms; 144 Hz allows 6.9 ms. This replaces the earlier plan to try iced, which draws on the GPU by default. iced itself was not measured here.
+
+**Motion rule:** draw once, let the compositor move it, and stop as soon as possible. Nothing may animate forever. Tested on Hyprland 0.57.2 at 1920x1080, 144 Hz, with a wallpaper layer moved by `wp_viewporter` (about 133 different frames per second recorded): client CPU 0.35%, against 32% when redrawing every frame. Hyprland's GPU load while it moves: 12.5% with blur off, 39% with the user's blur (size 10, 3 passes). GPU load returns to 0 when it stops.
+
+**Effects:** Hyprland 0.57 has glass-like blur types built in (`decoration.blur.variant`). It is one setting for the whole desktop. Measured GPU load with one see-through panel:
+
+| Blur type | Still | Wallpaper moving behind it |
+|---|---|---|
+| off | 0% | 15% |
+| kawase (normal blur), acrylic, frost, haze, prism | 0% | 46-62% |
+| aurora, heat_shimmer, fluid_jar | 44-51%, all the time | not measured |
+| drops | 99%, all the time | not measured |
+
+Panels are layers: Hyprland can blur, dim, fade and slide them. No layer rule for rounded corners or shadows was found, so sui draws those into its picture. GPU loads are at low clock speeds; watts were not measured.
+
+**When the compositor can't do it**, in this order: standard Wayland protocol, optional Hyprland plugin, patch sent upstream, own patched Hyprland. The user is open to patching if necessary. sui must still work on an unpatched compositor, with the feature simplified or missing.
+
+**Library rule:** prefer shared system libraries, but only small ones. A shared library already used by other programs costs the machine little, yet still counts in full under the strict rule. No Qt, GTK, LLVM, browser engine or GPU driver inside sui.
+
+**Other systems, honestly:** the core, actions, theme, command line and launcher can move. The bar, window list, workspaces, tray and lock screen need separate code on each system, and macOS and Windows restrict how far their own bars can be replaced.
+
+## Bugs other shells hit, and the rule for each
+
+| Failure | Example | Rule |
+|---|---|---|
+| Monitor unplugged | [Quickshell #1493](https://github.com/quickshell-mirror/quickshell/issues/1493) | Zero monitors is a normal state |
+| Lock dies, session stuck | [Omarchy #6628](https://github.com/omacom/omarchy/issues/6628) | Lock stays a separate program |
+| Memory climbs for days | [Omarchy #22563](https://github.com/omacom/omarchy/issues/22563) | Memory limit, long-run test |
+| Compositor changes its commands | [Waybar #5008](https://github.com/Alexays/Waybar/issues/5008) | One adapter, standard protocols first |
+| Library update breaks startup | [Caelestia #2326](https://github.com/caelestia-dots/shell/issues/2326) | Few dependencies |
+| Half-replaced system service | [Omarchy #6475](https://github.com/omacom/omarchy/issues/6475) | Do all of it or delegate it |
+
+## First step: a trial, not version 1
+
+Build a bar with workspaces and a clock, a launcher, and one action (`audio.set_volume`) that works from the UI, command line and an agent.
+
+Continue only if all of these pass on this machine:
+
+- daemon and UI together under 80 MB strict, including peaks, and still under it after 24 hours
+- no redraws when nothing changes
+- images decoded one at a time and at thumbnail size, never a full-size wallpaper for a preview
+- close to 0% CPU when idle
+- survives unplugging every monitor, suspend and resume, and a scale change
+- UI restarts after a forced kill with no lost state
+- text and motion look right beside normal apps
+
+If software drawing fails on looks or effort, try GTK4 with its software renderer. The daemon and interface stay the same.
+
+## Not settled
+
+- No evidence came from r/unixporn, because Reddit blocked automated reading.
+- Blur cost was judged, not measured.
+- Memory figures come from small test programs. The real UI will be larger.
+- Screen-reader support has to be added by hand without a toolkit.
+- Fractional scaling and high-resolution screens need larger software buffers; not measured.
+- License: copying from `ii` would make sui GPL-3.0. Noctalia and Dux are MIT.

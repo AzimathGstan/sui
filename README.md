@@ -16,4 +16,4 @@ target.
 
 ## Status
 
-Just started. No stack or architecture has been chosen yet.
+Planning. No code yet. See [the design](docs/design.md) and its version 1 budget.
