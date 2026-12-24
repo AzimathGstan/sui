@@ -54,7 +54,7 @@ The unbind removes only the `ii` search. The bindings `ii` uses to show workspac
 - With the cat avatars (2026-12-25): `face_test` 10 of 10, and all the suites above again. Idle CPU side by side, two monitors, 45 seconds: 0.14% with the eyes, 0.20% with the cat.
 - With the S-shaped tail and the wallpaper fix (2026-12-25): every suite except `daemon_test`, without a new failure. Memory 44 MB after 44 openings, peak 46 MB. Idle CPU side by side: 0.18% with the eyes, 0.16% with the cat, so no difference.
 - The wallpaper did not show when its folder ended in "d", "o" or "x": `magick` reads `%d` in a file name as a number. Fixed, and `wall_test` checks it.
-- With the battery, the curled-up and the soft cat (2026-12-25): every suite again, with `bat_test` new. Idle CPU depends on how often a tail happens to swing: 0.2% with the eyes, 0.3 to 0.4% with a cat, over 45 seconds.
+- With the battery, the curled-up and the soft cat (2026-12-25): every suite again, with `bat_test` new. Idle CPU depends on how often a tail happens to swing: 0.2% with the eyes, 0.1 to 0.4% with a cat, over 45 seconds with nothing else running. A swing is about 50 frames: 14 ms of drawing with the black cat, 24 with the soft one.
 - `daemon_test` was not run there.
 
 ## Not tested

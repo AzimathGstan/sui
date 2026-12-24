@@ -205,7 +205,7 @@ impl Ui {
         if e.asleep || (m.full && !m.open) { return; }
         m.s[B].t = 0.1; m.dirty = true;
         // Often would be restless, and every swing costs a second of drawing.
-        if m.open || e.cat() && e.rand() < 0.1 { m.wag(e); }
+        if m.open || e.cat() && e.rand() < 0.06 { m.wag(e); }
         e.later(m.id, 95, T::Open);
     }
     fn hop(&mut self, i: usize) { let (m, e) = (&mut self.mons[i], &self.e); if !m.full && !m.open && !m.peek { m.aim(e, 15.0); m.s[Y].v = if m.s[Y].t > 60.0 { -420.0 } else { 420.0 }; } }
