@@ -12,7 +12,7 @@ The user's last requests, all built:
 2. sui shows the password prompts (polkit). Escape or one minute without an answer refuses.
 3. Everything can be controlled with the keyboard alone.
 4. "A weird left shift animation when click and close": fixed. Hyprland's own open animation drew a second, shifted dot.
-5. "Calendar shall be cell based": it was a fan of weeks, now it is a grid of day tiles.
+5. "Calendar shall be cell based": it was a fan of weeks, then a flat grid. Since 2026-12-25 it is a ring of days around the dot, after the user's sketch.
 
 The user has started sui on the real desktop of the second computer and opened the fan there. They have not commented on 1, 2, 3 and 5 yet, so expect remarks about looks.
 
@@ -48,8 +48,11 @@ The unbind removes only the `ii` search. The bindings `ii` uses to show workspac
 
 - `cargo test`: 14 of 14. `fan_test`: 21 of 22. The failure is "dragging the knob does not jump yet". It looks like a fault of the test: the pretend mouse exits between steps, and the button seems to be released then. In one continuous drag the seek came only after letting go, as it should.
 - `leak3`: 41 MB at start, 48 MB after 44 openings and then flat, peak 50 MB.
-- CPU awake and idle: 0.12%, **over the 0.1% limit**. Calendar 0.2%, player 0.4%, clipboard fan 1.7% (0.9% on the first computer). Not looked into yet.
-- The other suites were not run there.
+- CPU awake and idle: 0.19%, **over the 0.1% limit**, measured for 30 seconds with `/proc/PID/task/*/schedstat`. The calendar left open: 0.45%. Not looked into yet. `leak3` reads clock ticks, and its samples are too short to trust below about 0.2%.
+- `leak3` with the ring calendar: 41 MB at start, 44 MB after 44 openings, peak 46 MB.
+- After the calendar became a ring (2026-12-25): `cal_test` 36 of 36, and `ui_test`, `win_test`, `note_test`, `pick_test`, `radio_test`, `nine_test`, `nine2_test`, `drag_test` and `agent_test` without a failure. `pol_test` started two requests at once and expected them in order, so it failed now and then. It now waits in between, and passes 19 of 19.
+- With the cat avatars (2026-12-25): `face_test` 10 of 10, and all the suites above again. Idle CPU side by side, two monitors, 45 seconds: 0.14% with the eyes, 0.20% with the cat.
+- `daemon_test` was not run there.
 
 ## Not tested
 
@@ -78,12 +81,14 @@ bash nest_down.sh               # at the end
 
 | Suite | Needs |
 |---|---|
-| `fan_test`, `cal_test`, `pick_test`, `agent_test`, `radio_test`, `ui_test`, `win_test`, `nine_test`, `nine2_test`, `drag_test` | `. ./up.sh` |
+| `fan_test`, `cal_test`, `face_test`, `pick_test`, `agent_test`, `radio_test`, `ui_test`, `win_test`, `nine_test`, `nine2_test`, `drag_test` | `. ./up.sh` |
 | `note_test` | `. ./up.sh note` |
 | `pol_test` (over a minute) | `touch pol.held` before `. ./up.sh`, `rm pol.held` after it |
 | `daemon_test` | `dbus-run-session -- python3 daemon_test.py` |
 | `leak3` (memory and CPU, over a minute) | `. ./up.sh` |
 
+- `SUI_BIN=/path/to/sui` before `. ./up.sh` tests another build than `target/release/sui`.
+- Before opening the dot from a script, put the pointer on the monitor you look at. The dot opens on the monitor in use, and closing a fan can hand the focus to the other one.
 - `up_left.sh` instead of `up.sh` puts the dot at the left edge, where the user keeps it.
 - After `. ./env.sh` the shell points at the hidden desktop. Use another shell for the real one.
 - Some suites save screenshots next to themselves. Look at them: the tests do not judge looks.

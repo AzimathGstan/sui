@@ -23,6 +23,7 @@ pub struct Env {
     pub nets: Value, pub blues: Value, pub clips: Value, pub tunes: Value, tuned: Instant, copying: Option<u64>, asked: Option<(u64, Mode)>, looks: u32, busy: Option<(u64, String)>, trouble: Option<(String, String)>, vol_busy: Option<u64>, vol_next: Option<i64>, vol_mine: Instant,
 }
 impl Env {
+    pub fn cat(&self) -> bool { matches!(self.face(), "cat" | "black_cat") }
     pub fn face(&self) -> &str { self.st["config"]["face"].as_str().unwrap_or("eyes") }
     pub fn asks(&self) -> &[Value] { self.st["asks"].as_array().map_or(&[], |a| a) }
     /// The chosen player, or the first one.
@@ -83,11 +84,11 @@ impl Ui {
         self.e.load = crate::daemon::system(&mut self.e.cpu);
         let (m, e) = (&mut self.mons[i], &mut self.e);
         // The fan surface may exist already without the keyboard, for the workspace wheel or a message.
-        if !m.open { m.fan = None; m.waiting = false; }
+        if !m.open { if m.fan.take().is_some() { m.back(e); } m.waiting = false; }
         m.scan = None;
         for s in [X, Y] { m.s[s].v = 0.0; }
         // Opening while it glides: stop here instead of running away from the pointer.
-        if m.w > 0.0 && !m.full { m.at = (((m.s[X].c - EDGE) / (m.w - 2.0 * EDGE)).clamp(0.0, 1.0), ((m.s[Y].c - EDGE) / (m.h - 2.0 * EDGE)).clamp(0.0, 1.0)); }
+        if m.w > 0.0 && !m.full && !m.away { m.at = (((m.s[X].c - EDGE) / (m.w - 2.0 * EDGE)).clamp(0.0, 1.0), ((m.s[Y].c - EDGE) / (m.h - 2.0 * EDGE)).clamp(0.0, 1.0)); }
         (m.open, m.roll, m.peek, m.mode, m.wide, m.look, m.sel, m.cur) = (true, false, false, mode, 0.0, (0.0, 0.0), 0, 0);
         m.q.clear(); m.pre.clear(); m.talk.clear(); m.hover = Hover::None; m.mid_id.clear(); m.mid_at = 0; m.lit = false; m.step_by = 0; m.day = crate::dot::today(); m.keyed = false; m.seek = None;
         m.flash = if mode == Mode::Vol { format!("{}%", e.vol) } else { String::new() };
@@ -133,10 +134,10 @@ impl Ui {
     }
     /// Opens a fan from another one, or goes back if it is that one already.
     fn go(&mut self, i: usize, to: Mode) { let to = if self.mons[i].mode == to { Mode::Fan } else { to }; if to == Mode::Media { self.mons[i].who.clear(); } self.mode(i, to) }
-    /// An input method must not see passwords, or offer words for them.
+    /// An input method must not see passwords, or offer words for them. In the calendar it would swallow W and S.
     fn typing_by(&self, mode: Mode) {
         let Some(t) = &self._ime else { return };
-        if matches!(mode, Mode::Pass | Mode::Unlock) { t.disable(); } else { t.enable(); t.set_content_type(ime::ContentHint::None, ime::ContentPurpose::Normal); }
+        if matches!(mode, Mode::Pass | Mode::Unlock | Mode::Cal) { t.disable(); } else { t.enable(); t.set_content_type(ime::ContentHint::None, ime::ContentPurpose::Normal); }
         t.commit();
     }
     /// A program waits for a password.
@@ -201,6 +202,8 @@ impl Ui {
         let (m, e) = (&mut self.mons[i], &self.e);
         if e.asleep || (m.full && !m.open) { return; }
         m.s[B].t = 0.1; m.dirty = true;
+        // Often would be restless, and every swing costs a second of drawing.
+        if m.open || e.cat() && e.rand() < 0.1 { m.wag(e); }
         e.later(m.id, 95, T::Open);
     }
     fn hop(&mut self, i: usize) { let (m, e) = (&mut self.mons[i], &self.e); if !m.full && !m.open && !m.peek { m.aim(e, 15.0); m.s[Y].v = if m.s[Y].t > 60.0 { -420.0 } else { 420.0 }; } }
@@ -337,6 +340,7 @@ impl Ui {
             ":wifi" | ":bt" if right => { let (k, f, a) = if a == ":wifi" { ("network", "wifi", "network.set_wifi") } else { ("bluetooth", "on", "bluetooth.set_power") }; let was = on(k, f, &self.e.st); self.e.call(a, json!({ "on": !was })); }
             ":wifi" => self.go(i, Mode::Net),
             ":bt" => self.go(i, Mode::Blue),
+            ":face" => { let l = crate::config::FACES.iter().filter(|f| f.0 != self.e.face()).map(|f| (if f.0.contains("cat") { "@cat" } else { "@app" }.into(), f.1.into(), ("dot.set_face".into(), json!({ "name": f.0 })))).collect(); self.show_list(i, "Which one do you like?", l) }
             ":cal" => self.go(i, Mode::Cal),
             ":clips" => self.go(i, Mode::Clip),
             ":media" if right => { self.e.call("media.toggle", json!({})); }
@@ -446,6 +450,7 @@ impl Ui {
             let l = self.e.clips.as_array().into_iter().flatten().map(|c| { let t = c["text"].as_str().unwrap_or(""); let pic = c["picture"] == true; (if pic { "@snip" } else { "" }.to_string(), if pic { format!("Picture {t}") } else { t.to_string() }, (":clip".to_string(), c["id"].clone())) }).collect();
             self.show_list(i, "", l);
         }
+        if self.mons[i].mode == Mode::Cal { self.typing_by(Mode::Fan); }
         let m = &mut self.mons[i];
         // Typing on a fan always starts the chat.
         if (m.sub() || matches!(m.mode, Mode::Media | Mode::Cal)) && s != " " { m.mode = Mode::Fan; m.flash.clear(); }
@@ -476,7 +481,10 @@ impl Ui {
             K::Left | K::Right | K::Up | K::Down if ctrl && m.q.is_empty() && !matches!(m.mode, Mode::Pass | Mode::Unlock) => { let (x, y) = way(sym); self.shove(i, x, y) }
             K::Up | K::Down if m.mode == Mode::Vol => { let n = (self.e.vol + if sym == K::Up { 5 } else { -5 }).clamp(0, 100); self.dial(i, n) }
             K::Page_Up | K::Page_Down if m.mode == Mode::Cal => { m.month(if sym == K::Page_Up { -1 } else { 1 }); self.redo(i) }
-            K::Left | K::Right | K::Up | K::Down if m.mode == Mode::Cal => { let (x, y) = way(sym); if shift { m.month((x + 12.0 * y) as i64) } else { m.pick(m.day + (x + 7.0 * y) as i64) } self.redo(i) }
+            K::Left | K::Right | K::Up | K::Down if m.mode == Mode::Cal && shift => { let (x, y) = way(sym); m.month((x + 12.0 * y) as i64); self.redo(i) }
+            K::Left | K::Right if m.mode == Mode::Cal => { m.pick(m.day + if sym == K::Left { -7 } else { 7 }); self.redo(i) }
+            K::Up | K::w | K::W | K::ISO_Left_Tab if m.mode == Mode::Cal && !ctrl && !other => { m.pick(m.day - 1); self.redo(i) }
+            K::Down | K::s | K::S | K::Tab if m.mode == Mode::Cal && !ctrl && !other => { m.pick(m.day + 1); self.redo(i) }
             K::Home if m.mode == Mode::Cal => { m.day = crate::dot::today(); self.redo(i) }
             K::Left | K::Right if m.mode == Mode::Media && shift => { let id = json!({ "player": m.who }); self.act(i, (if sym == K::Left { "media.previous" } else { "media.next" }.into(), id), false) }
             K::Left | K::Right if m.mode == Mode::Media => { let d = if sym == K::Left { -5.0 } else { 5.0 }; self.seek(i, |at, _| at + d) }
@@ -576,7 +584,7 @@ impl Ui {
     fn minute(&mut self) {
         for i in 0..self.mons.len() {
             let (m, e) = (&mut self.mons[i], &self.e);
-            if !m.open && !m.full && !e.asleep && !m.roll && e.face() == "eyes" { m.look = (0.0, 3.0); e.later(m.id, 700, T::Look); }
+            if !m.open && !m.full && !e.asleep && !m.roll && (e.cat() || e.face() == "eyes") { m.look = (0.0, 3.0); e.later(m.id, 700, T::Look); }
             if m.open && matches!(m.mode, Mode::Fan | Mode::Cal) { m.area(e); }
             m.aim(e, 14.0);
         }
@@ -814,6 +822,7 @@ impl Dispatch<cap::ZwlrScreencopyFrameV1, u32> for Ui {
         let Some(i) = s.mon(*id) else { return f.destroy() };
         let (m, e) = (&mut s.mons[i], &s.e);
         // The search was given up in the meantime.
+        let (at, side, k) = (m.at, m.tail(), m.scale);
         let Some(c) = &mut m.scan else { return f.destroy() };
         match ev {
             cap::Event::Buffer { format: WEnum::Value(px), width, height, stride } => {
@@ -823,8 +832,9 @@ impl Dispatch<cap::ZwlrScreencopyFrameV1, u32> for Ui {
             cap::Event::Ready { .. } => {
                 f.destroy();
                 // Around the dot itself only the ring counts: the picture shows the dot, not what it covers.
-                let hole = if c.now == m.at { 29.0 * m.scale } else { 0.0 };
-                if let Some(b) = &c.buf { if b.stride >= b.w * 4 { let n = busy(b.bytes(), b.w as usize, b.h as usize, b.stride as usize, hole); c.got.push((c.now, n)); } }
+                let (own, cat) = (c.now == at, e.cat());
+                let skip = |x: f64, y: f64| own && (x.hypot(y) < 29.0 * k || cat && crate::cat::covers(x / k, y / k, side));
+                if let Some(b) = &c.buf { if b.stride >= b.w * 4 { let n = busy(b.bytes(), b.w as usize, b.h as usize, b.stride as usize, skip); c.got.push((c.now, n)); } }
                 s.look(i);
             }
             cap::Event::Failed => { f.destroy(); m.scan = None; }
@@ -864,7 +874,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Ui {
                 let id = surface.data::<Id>().copied();
                 s.ptr = Pointer { on: id, x: surface_x, y: surface_y, serial, ..Default::default() };
                 if let Some(d) = &s.shape { d.set_shape(serial, if id.is_some_and(|i| i.1 == Part::Dot) { Cursor::Pointer } else { Cursor::Default }); }
-                if let Some(i) = id.filter(|i| i.1 == Part::Dot).and_then(|i| s.mon(i.0)) { let (m, e) = (&mut s.mons[i], &s.e); m.over = true; if !m.open && !m.roll { m.wide = 2.5; m.aim(e, 24.0); } }
+                if let Some(i) = id.filter(|i| i.1 == Part::Dot).and_then(|i| s.mon(i.0)) { let (m, e) = (&mut s.mons[i], &s.e); m.over = true; if !m.open && !m.roll { m.wide = 2.5; m.wag(e); m.aim(e, 24.0); } }
                 s.hovered();
             }
             Leave { surface, .. } => {
@@ -918,7 +928,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Ui {
                 if s.mons[i].open && s.mons[i].mode == Mode::Cal {
                     let n = (s.ptr.wheel / 15.0).trunc();
                     s.ptr.wheel -= n * 15.0;
-                    if n != 0.0 { s.mons[i].month(n as i64); s.redo(i); }
+                    if n != 0.0 { let m = &mut s.mons[i]; m.pick(m.day + n as i64); s.redo(i); }
                     return;
                 }
                 let n = (s.ptr.wheel / 7.5).trunc();

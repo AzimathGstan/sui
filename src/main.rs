@@ -3,6 +3,7 @@ mod actions;
 mod apps;
 mod audio;
 mod bus;
+mod cat;
 mod client;
 mod clip;
 mod config;

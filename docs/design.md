@@ -31,6 +31,12 @@ Simple Unified Interactive: a small desktop shell with one interface for people,
 
 **Maybe later:** clipboard and emoji picker, window switcher, keybind help.
 
+**Wanted by the user, not built:** weather (asked for on 2026-12-25, with no details yet).
+
+- To settle with the user: where it shows (its own blade, on the card of the chosen day in the calendar, or on the dot itself), what it shows (now, by the hour, the coming days, rain warnings), and how sui knows the place.
+- The place goes to an outside service, so the user picks the service and whether to send a typed city or the real position. `ii` asks `wttr.in` through `curl`.
+- Suggestions, not decided: fetch with a short-lived helper so no web library stays in memory, keep the last answer for when there is no network, don't fetch while asleep, and offer the same data to scripts and agents as `sui get weather`.
+
 ## Version 1 budget (2026-12-24)
 
 Strict memory, daemon and UI together. "Measured" means a small mock-up program on this machine, not sui itself.
@@ -77,7 +83,8 @@ Measured in a nested Hyprland 0.56 with two virtual monitors (1280x800 and 800x1
 - **Joining a network** goes through NetworkManager: open, saved, or with a password. A profile that never worked is deleted again. Company logins (802.1X) and WEP are refused. Passwords are kept out of the log and out of approval questions.
 - **Pairing** goes through BlueZ, with an agent that accepts what the person just clicked. Devices that show a code to compare or type are not supported.
 - **The search for devices** runs only while the Bluetooth fan is open, and stops within 8 seconds after it.
-- **Calendar:** a month of upright day tiles beside the dot, because the user asked for cells. (A fan with one blade for each week was built first and dropped.) Weeks start on Monday. The head says how far away the chosen day is. It has no appointments.
+- **Calendar:** thirteen round days in a ring around the dot, after the user's own sketch (`docs/mockups/calendar-sketch.png`). A fan of weeks and a flat month grid were built before it and dropped. The chosen day is on the side facing the screen, with a card beside it, and the ring turns as one on a single spring, like the workspace wheel. W, S, the arrow keys up and down, Tab and the mouse wheel go by a day, left and right by a week, Page Up and Page Down by a month, Home and Enter to today. Other letters still start the chat. A dot at the edge steps inward while the ring is out, because the whole circle has to fit, and goes back afterwards. It has no appointments or to-do list.
+- **Avatars:** `face` in the config file, one of `eyes`, `cat`, `black_cat`, `colon` and `hands`. The cats are drawn by code (`src/cat.rs`) from the theme colours, so there are no picture files. They are the dot with ears, a tail and two plain dots for eyes. A first version had shiny eyes, blush, inner ears and a mouth, and the user found it too detailed for its size. The tail is on the side facing the screen. It moves when something happens and about every tenth blink, not all the time, because each swing costs a second of drawing. A resting cat keeps a picture of itself and only redraws its eyes. When the dot checks whether it covers something, it leaves out its own ears and tail. `dot.set_face` changes that one setting in the file, and refuses if the file is broken.
 - **Player:** the track, its buttons, other players, and an arc to seek. Players don't announce how far they are, so sui asks every five seconds, and only while the fan is open.
 - **Clipboard:** a fan over `cliphist`, which still does the recording. Typing searches all of it. An agent needs approval to read or delete the history, because it may hold passwords. `magick` makes the small pictures, so no picture library is loaded.
 - **Password prompts:** sui is the polkit agent of the session. Escape, a click elsewhere or 60 seconds without an answer refuses; three wrong passwords end it. Only one agent can be registered, so sui tries again each time another program leaves the system bus, and takes over when `ii` quits. The password goes straight to polkit's own helper. It is never in the state, the log or an action, so agents can't see or answer a prompt. The input method is switched off while a password is typed.

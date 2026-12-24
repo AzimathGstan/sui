@@ -4,6 +4,9 @@ use serde_json::{json, Map, Value};
 
 pub fn path() -> std::path::PathBuf { config_dir().join("config.json") }
 
+/// The avatars of the dot, with the names people see.
+pub const FACES: [(&str, &str); 5] = [("eyes", "Eyes"), ("cat", "Cat"), ("black_cat", "Black cat"), ("colon", "Big clock"), ("hands", "Clock hands")];
+
 pub fn defaults() -> Value {
     json!({
         "face": "eyes",
@@ -43,7 +46,7 @@ pub fn check(text: &str) -> Result<Value, String> {
     let user: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
     let mut c = defaults();
     merge(c.as_object_mut().unwrap(), user.as_object().ok_or("must be a JSON object")?, "")?;
-    if !["eyes", "colon", "hands"].contains(&c["face"].as_str().unwrap_or("")) { return Err("\"face\" must be eyes, colon or hands".into()); }
+    if !FACES.iter().any(|f| c["face"] == f.0) { return Err(format!("\"face\" must be one of: {}", FACES.map(|f| f.0).join(", "))); }
     if !c["sleep_after"].as_f64().is_some_and(|n| (5.0..=86400.0).contains(&n)) { return Err("\"sleep_after\" must be 5 to 86400 seconds".into()); }
     for (k, v) in c["colors"].as_object().unwrap() {
         if color(v.as_str().unwrap_or("")).is_none() { return Err(format!("\"colors.{k}\" must look like \"#fac446\"")); }
@@ -60,6 +63,23 @@ pub fn load() -> Result<Value, String> {
     }
 }
 
+/// The text of the file with one setting changed. The person's other settings stay, and a broken file is left alone.
+fn with(old: &str, key: &str, v: Value) -> Result<String, String> {
+    let mut c: Value = serde_json::from_str(old).map_err(|e| format!("the config file is not valid JSON: {e}"))?;
+    c.as_object_mut().ok_or("the config file must be a JSON object")?.insert(key.into(), v);
+    let t = format!("{c:#}\n");
+    check(&t).map(|_| t)
+}
+/// Changes one setting in the file. It is replaced in one step, so nobody ever reads half of it.
+pub fn change(key: &str, v: Value) -> Result<(), String> {
+    // A link, for example into a folder of dotfiles, stays a link.
+    let p = std::fs::canonicalize(path()).unwrap_or_else(|_| path());
+    let old = match std::fs::read_to_string(&p) { Ok(t) => t, Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".into(), Err(e) => return Err(e.to_string()) };
+    let (t, tmp) = (with(&old, key, v)?, p.with_extension("json.new"));
+    if let Some(d) = p.parent() { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; }
+    std::fs::write(&tmp, t).and_then(|_| std::fs::rename(&tmp, &p)).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,5 +90,11 @@ mod tests {
         for bad in ["{", "[]", r#"{"fcae":"eyes"}"#, r#"{"face":"nose"}"#, r#"{"dodge":1}"#, r#"{"colors":{"ink":"red"}}"#, r#"{"colors":{"ink":"é1b1b"}}"#, r#"{"sleep_after":0}"#] {
             assert!(check(bad).is_err(), "{bad}");
         }
+    }
+    #[test]
+    fn changes_only_one_setting() {
+        let t = with(r#"{"dodge":false,"face":"eyes"}"#, "face", json!("cat")).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&t).unwrap(), json!({ "dodge": false, "face": "cat" }));
+        assert!(with("{}", "face", json!("dog")).is_err() && with("{ oops", "face", json!("cat")).is_err());
     }
 }
