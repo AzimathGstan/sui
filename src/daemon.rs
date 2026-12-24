@@ -178,6 +178,7 @@ impl Daemon {
                 self.cast(&json!({ "event": "dot", "do": "open", "what": what }));
                 return Some(Ok(json!(true)));
             }
+            "dot.set_face" => { let r = config::change("face", json!(t("name"))); if r.is_ok() { self.reload(); } return Some(r.map(|_| json!(true))); }
             "dot.toggle" | "dot.close" => { self.cast(&json!({ "event": "dot", "do": &id[4..] })); return Some(Ok(json!(true))); }
             _ => {}
         }

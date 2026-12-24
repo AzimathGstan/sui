@@ -54,6 +54,7 @@ pub const ACTIONS: &[Action] = &[
     a("system.shut_down", "Shut down", "Turn the computer off. Unsaved work may be lost.", &[], Destructive),
     a("dot.toggle", "Open the dot", "Open or close the dot on the monitor in use.", &[], Change),
     a("dot.open", "Show at the dot", "Open one fan at the dot, or close it if it is open: wifi, bluetooth, messages, media, calendar, clipboard or volume.", &[Arg("what", Text, true, "Which fan")], Change),
+    a("dot.set_face", "Change the avatar", "Change how the dot looks: eyes, cat, black_cat, colon (a big clock) or hands (clock hands). Kept in the config file.", &[Arg("name", Text, true, "Which avatar")], Change),
     a("dot.close", "Close the dot", "Fold the dot away.", &[], Change),
     a("dot.pick", "Ask to choose", "Show a list at the dot and return what the person chose.", &[Arg("options", List, true, "Lines to choose from"), Arg("prompt", Text, false, "Question to show")], Change),
     a("dot.answer", "Answer the dot", "Answer an open question. Only for the person at the screen.", &[Arg("id", Num(1., 1e15), true, ""), Arg("choice", Num(-1., 1e6), true, "-1 to refuse")], Change),

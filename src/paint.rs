@@ -20,6 +20,7 @@ pub fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb { (a.0 + (b.0 - a.0) * t, a.1 + (b.1 -
 
 /// Line icons on a 24 by 24 grid, as SVG path data. "O x y r" is an extra command for a circle.
 const GLYPHS: &[(&str, &str)] = &[
+    ("cat", "M5 4.500l4.500 3h5l4.500-3V13a7 7 0 0 1-14 0zM9.500 12.500v.01M14.500 12.500v.01"),
     ("app", "M5 5h5.500v5.500h-5.500zM13.500 5h5.500v5.500h-5.500zM5 13.500h5.500v5.500h-5.500zM13.500 13.500h5.500v5.500h-5.500z"),
     ("search", "O10.5 10.5 6M15 15l5 5"),
     ("sound", "M4 9.5v5h3.5L12 19V5L7.5 9.5zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"),
@@ -162,9 +163,9 @@ pub fn put(cr: &Context, l: &Layout, x: f64, y: f64, c: Rgb) { ink(cr, c); cr.mo
 pub fn centred(cr: &Context, font: &str, s: &str, cx: f64, cy: f64, px: f64, c: Rgb) { let l = text(cr, font, s, px, 2, Fit::Free); let (w, h) = size(&l); put(cr, &l, cx - w / 2.0, cy - h / 2.0, c); }
 
 /// `On` is a blade that is switched on. `Note` is a message on a blade: a title with `at` lines under it.
-/// `Cover` has a picture that is `at` wide. `Day` is a date: `at` is 1 for today, 2 for a day of another month. `Month` is the head of the calendar.
+/// `Cover` has a picture that is `at` wide. `Month` is the head of the calendar.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Text, On, Note, Cover, Day, Month, Meter, Key, KeyOn, Row, Sel, Button, Gold, Typing }
+pub enum Kind { Text, On, Note, Cover, Month, Meter, Key, KeyOn, Row, Sel, Button, Gold, Typing }
 #[derive(Clone, PartialEq, Debug)]
 pub struct Item { pub kind: Kind, pub icon: String, pub text: String, pub note: String, pub act: Option<Act>, pub at: usize, pub alt: String, pub warn: bool }
 impl Item {
@@ -181,9 +182,8 @@ pub enum Shape { Pill, Say, Mine }
 pub struct Look { pub shape: Shape, pub items: Vec<Item>, pub width: Option<f64>, pub max: f64, pub tail: usize, pub lit: bool }
 pub struct Sprite { pub img: ImageSurface, pub w: f64, pub h: f64, pub k: f64, pub hits: Vec<([f64; 4], usize)> }
 pub const PAD: f64 = 2.0;
-/// A day of the calendar, and the space between two.
-pub const DAY: (f64, f64) = (38.0, 34.0);
-pub const GAP: f64 = 4.0;
+/// Width of the cards beside the calendar.
+pub const CARD: f64 = 216.0;
 
 /// Lays a piece out and, with `draw`, paints it. Measuring and painting share the code, so they cannot disagree.
 fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<usize>, sz: (f64, f64), draw: bool) -> (f64, f64, Vec<([f64; 4], usize)>) {
@@ -193,11 +193,10 @@ fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<u
         let whole = look.items.len() == 1 && !keys && look.items[0].act.is_some();
         let (on, over) = (look.items[0].kind == Kind::On, hover.is_some() || look.lit);
         if draw {
-            let (day, today) = (look.items[0].kind == Kind::Day, look.items[0].kind == Kind::Day && look.items[0].at == 1);
-            round(cr, 0.0, 0.0, sz.0, sz.1, [if day { 11.0 } else { (sz.1 / 2.0).min(20.0) }; 4]);
-            ink(cr, if today { t.accent } else { match (on, whole && over) { (true, false) => t.ink, (true, true) => mix(t.ink, t.raised, 0.15), (false, true) => t.hover, _ => t.raised } });
+            round(cr, 0.0, 0.0, sz.0, sz.1, [(sz.1 / 2.0).min(20.0); 4]);
+            ink(cr, match (on, whole && over) { (true, false) => t.ink, (true, true) => mix(t.ink, t.raised, 0.15), (false, true) => t.hover, _ => t.raised });
             let _ = cr.fill_preserve();
-            ink(cr, if look.lit && today { t.ink } else if look.lit { t.accent } else { t.line });
+            ink(cr, if look.lit { t.accent } else { t.line });
             cr.set_line_width(if look.lit { 2.0 } else { 1.0 });
             let _ = cr.stroke();
         }
@@ -238,37 +237,18 @@ fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<u
             hits.push(([0.0, 0.0, 1e4, h], 0));
             return (z + 15.0 + w.max(bw).min(look.max) + 18.0, h, hits);
         }
-        if look.items[0].kind == Kind::Day {
-            let i = &look.items[0];
-            if draw {
-                let l = text(cr, &t.font, &i.text, 15.0, if i.at == 1 { 2 } else { 1 }, Fit::Free);
-                let (w, h) = size(&l);
-                put(cr, &l, (DAY.0 - w) / 2.0, (DAY.1 - h) / 2.0, match i.at { 1 => t.on_accent, 2 => mix(t.raised, t.mute, 0.6), _ => t.ink });
-            }
-            hits.push(([0.0, 0.0, DAY.0, DAY.1], 0));
-            return (DAY.0, DAY.1, hits);
-        }
         if look.items[0].kind == Kind::Month {
-            // The name of the month between two arrows, over the letters of the days.
-            let w = 7.0 * (DAY.0 + GAP) - GAP;
+            // The name of the month between two arrows.
+            let w = look.max;
             if draw {
                 for (n, x) in [(0, 20.0), (2, w - 20.0)] {
                     if hover == Some(n) { cr.new_path(); cr.arc(x, 19.0, 14.0, 0.0, 2.0 * PI); ink(cr, t.hover); let _ = cr.fill(); }
                     glyph(cr, &look.items[n].icon[1..], x, 19.0, 18.0, t.ink);
                 }
-                let (l, r) = (text(cr, &t.font, &look.items[1].text, 15.0, 2, Fit::Free), text(cr, &t.font, &look.items[1].note, 13.0, 0, Fit::Free));
-                let ((a, h), (b, g)) = (size(&l), if look.items[1].note.is_empty() { (-8.0, 0.0) } else { size(&r) });
-                let x = (w - a - b - 8.0) / 2.0;
-                put(cr, &l, x, 19.0 - h / 2.0, t.ink);
-                if g > 0.0 { put(cr, &r, x + a + 8.0, 19.0 - g / 2.0, t.mute); }
-                for (n, d) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
-                    let l = text(cr, &t.font, d, 12.0, 1, Fit::Free);
-                    let (a, h) = size(&l);
-                    put(cr, &l, n as f64 * (DAY.0 + GAP) + (DAY.0 - a) / 2.0, 46.0 - h / 2.0, t.mute);
-                }
+                centred(cr, &t.font, &look.items[1].text, w / 2.0, 19.0, 15.0, t.ink);
             }
-            for (n, x, b) in [(0, 0.0, 40.0), (2, w - 40.0, 40.0)] { hits.push(([x, 0.0, b, 38.0], n)); }
-            return (w, 58.0, hits);
+            for (n, x) in [(0, 0.0), (2, w - 40.0)] { hits.push(([x, 0.0, 40.0, 38.0], n)); }
+            return (w, 38.0, hits);
         }
         let mut x = if keys { 5.0 } else { 11.0 };
         for (n, i) in look.items.iter().enumerate() {
@@ -405,13 +385,13 @@ pub fn sprite(look: &Look, t: &Theme, ic: &mut Icons, hover: Option<usize>, k: f
     Some(Sprite { img, w, h, k, hits })
 }
 
-/// How busy a small picture is: the share of neighbouring pixels that differ clearly, in percent. Points inside `hole` are skipped.
-pub fn busy(d: &[u8], w: usize, h: usize, stride: usize, hole: f64) -> f64 {
+/// How busy a small picture is: the share of neighbouring pixels that differ clearly, in percent. Points where `skip` says so are left out. It gets their distance from the middle.
+pub fn busy(d: &[u8], w: usize, h: usize, stride: usize, skip: impl Fn(f64, f64) -> bool) -> f64 {
     let luma = |x: usize, y: usize| { let p = &d[y * stride + x * 4..]; (p[0] as i32 + 5 * p[1] as i32 + 2 * p[2] as i32) >> 3 };
     let (mut n, mut e) = (0, 0);
     let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0);
     for y in 0..h.saturating_sub(1) { for x in 0..w.saturating_sub(1) {
-        if hole > 0.0 && (x as f64 - cx).hypot(y as f64 - cy) < hole { continue }
+        if skip(x as f64 - cx, y as f64 - cy) { continue }
         let l = luma(x, y);
         n += 2;
         e += ((l - luma(x + 1, y)).abs() > 24) as i32 + ((l - luma(x, y + 1)).abs() > 24) as i32;
@@ -425,11 +405,11 @@ mod tests {
     #[test]
     fn busy_score() {
         let mut d = vec![40u8; 60 * 60 * 4];
-        assert_eq!(busy(&d, 60, 60, 240, 0.0), 0.0);
+        assert_eq!(busy(&d, 60, 60, 240, |_, _| false), 0.0);
         for y in 25..35 { for x in 25..35 { if x % 2 == 0 { d[(y * 60 + x) * 4..][..4].fill(250) } } }
-        assert!(busy(&d, 60, 60, 240, 0.0) > 1.0);
-        assert_eq!(busy(&d, 60, 60, 240, 12.0), 0.0);
-        assert_eq!(busy(&[], 0, 0, 0, 0.0), 0.0);
+        assert!(busy(&d, 60, 60, 240, |_, _| false) > 1.0);
+        assert_eq!(busy(&d, 60, 60, 240, |x, y| x.hypot(y) < 12.0), 0.0);
+        assert_eq!(busy(&[], 0, 0, 0, |_, _| false), 0.0);
     }
     #[test]
     fn every_glyph_draws() {

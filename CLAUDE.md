@@ -15,7 +15,8 @@ Version 0.1 is built: the daemon, the dot, the command line and the agent bridge
 - **Tapping Super opens the dot**, also while `ii` runs. When sui is not running, Super opens the `ii` search as before. Set on one computer so far, see `docs/handoff.md`.
 - Keep their other keybinds unchanged. Don't edit `~/.config/hypr` or `~/.config/quickshell` without asking.
 
-- **The dot** replaces the bar: one per monitor, moves off content by itself, opens as a radial fan with blades (never a bar or panel), typing turns it into a chat, and Super + number shows a small turning fan. Reference: `docs/mockups/dot.html`. Wi-Fi, Bluetooth and messages reuse the blades. In a list, the highlighted blade stays in the middle and the list turns around it. The system monitor uses words, not icons. The calendar is a grid of day cells, not blades.
+- **The dot** replaces the bar: one per monitor, moves off content by itself, opens as a radial fan with blades (never a bar or panel), typing turns it into a chat, and Super + number shows a small turning fan. Reference: `docs/mockups/dot.html`. Wi-Fi, Bluetooth and messages reuse the blades. In a list, the highlighted blade stays in the middle and the list turns around it. The system monitor uses words, not icons. The calendar is a ring of round days around the dot, turned with W and S, with a card for the chosen day on the side facing the screen. The user drew it: `docs/mockups/calendar-sketch.png`. Not a flat grid, and not blades.
+- **Avatars.** The user asked for a cute, Japanese anime feel: a cat with ears and a tail, in light and black, beside the older faces. **Keep it simple:** flat, with two plain dots for eyes. They found the detailed version too much. Change it by typing `avatar` at the dot, or with `sui call dot.set_face --name cat`.
 - **Everything must work with the keyboard alone.** A new fan or button is not finished until arrows, Tab, Enter and Escape work on it.
 - sui shows password prompts itself. Escape or one minute without an answer refuses.
 
@@ -27,6 +28,12 @@ Version 0.1 is built: the daemon, the dot, the command line and the agent bridge
 ## Ask the user
 
 - Before binding Super+V to `sui call dot.open --what clipboard`, because that edits their Hyprland config. It was offered together with Super on 2026-12-24, and they chose only Super.
+
+## Wanted, not built
+
+- **Settings.** No settings panel for now: a small settings fan at the dot was offered on 2026-12-25 and the user said "not yet".
+- **To-do list, maybe.** The user's calendar sketch has "todo list maybe" in the card of the chosen day. The card is there, the list is not. Ask before building it.
+- **Weather.** The user asked for it on 2026-12-25. Settle the open points in `docs/design.md` ("Wanted by the user, not built") with them before building.
 
 ## Next step
 
