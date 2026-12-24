@@ -23,7 +23,7 @@ pub struct Env {
     pub nets: Value, pub blues: Value, pub clips: Value, pub tunes: Value, tuned: Instant, copying: Option<u64>, asked: Option<(u64, Mode)>, looks: u32, busy: Option<(u64, String)>, trouble: Option<(String, String)>, vol_busy: Option<u64>, vol_next: Option<i64>, vol_mine: Instant,
 }
 impl Env {
-    pub fn cat(&self) -> bool { matches!(self.face(), "cat" | "black_cat" | "curled_cat") }
+    pub fn cat(&self) -> bool { crate::cat::Kind::of(self.face()).is_some() }
     /// The battery is nearly empty and nothing is charging it. The eyes show it.
     pub fn low(&self) -> bool { self.load["battery"]["low"] == true }
     pub fn face(&self) -> &str { self.st["config"]["face"].as_str().unwrap_or("eyes") }
@@ -852,8 +852,8 @@ impl Dispatch<cap::ZwlrScreencopyFrameV1, u32> for Ui {
             cap::Event::Ready { .. } => {
                 f.destroy();
                 // Around the dot itself only the ring counts: the picture shows the dot, not what it covers.
-                let (own, cat) = (c.now == at, e.cat());
-                let skip = |x: f64, y: f64| own && (x.hypot(y) < 29.0 * k || cat && crate::cat::covers(x / k, y / k, side));
+                let (own, cat) = (c.now == at, crate::cat::Kind::of(e.face()));
+                let skip = |x: f64, y: f64| own && (x.hypot(y) < 29.0 * k || cat.is_some_and(|c| crate::cat::covers(x / k, y / k, side, c)));
                 if let Some(b) = &c.buf { if b.stride >= b.w * 4 { let n = busy(b.bytes(), b.w as usize, b.h as usize, b.stride as usize, skip); c.got.push((c.now, n)); } }
                 s.look(i);
             }

@@ -23,9 +23,9 @@ Also in there: workspaces, volume, battery, clipboard history, tray icons, scree
 
 ### Pick a face
 
-![Six faces: eyes, a light cat, a black cat, a curled-up cat, a big clock and clock hands](docs/pictures/faces.png)
+![Seven faces: eyes, a light cat, a black cat, a curled-up cat, a soft plum-coloured cat on its side, a big clock and clock hands](docs/pictures/faces.png)
 
-Type `avatar` at the dot, or run `sui call dot.set_face --name black_cat`. The cats blink, swing their tails, and are happy when you point at them. When the battery runs low, the eyes turn red. The last face is a clock without numbers: the big dot is the hour, the small one the minute.
+Type `avatar` at the dot, or run `sui call dot.set_face --name soft_cat`. The cats blink, swing their tails, and are happy when you point at them. When the battery runs low, the eyes turn red. The last face is a clock without numbers: the big dot is the hour, the small one the minute.
 
 ## Small on purpose
 
@@ -33,7 +33,7 @@ Type `avatar` at the dot, or run `sui call dot.set_face --name black_cat`. The c
 |---|---|
 | Memory | **about 45 MB**, every loaded library counted in full, plus swap |
 | GPU memory | **none.** It draws in software and loads no GPU driver |
-| CPU while idle | about 0.2% of one core awake, nothing measurable asleep |
+| CPU while idle | 0.2% of one core awake, up to 0.4% with a cat that swings its tail, nothing measurable asleep |
 | Code | under 5,000 lines of Rust, no UI toolkit |
 
 Measured on two monitors with Hyprland 0.56 and 0.57. The 24-hour run is still to come.

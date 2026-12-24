@@ -23,6 +23,10 @@ sh(S+' call dot.set_face --name black_cat');time.sleep(1.5);shot('a7');e,t=px(EA
 # the curled-up cat: its head faces the screen, and the desktop shows between its back and its tail
 amber=lambda c:c[0]>220 and 150<c[1]<225 and c[2]<130
 sh(S+' call dot.set_face --name curled_cat');time.sleep(1.5);shot('a9');wait(lambda:amber(px((L[0]+19,L[1]-2))[0]));e,g,b=px((L[0]+19,L[1]-2),(L[0]-1,L[1]-11),(L[0],L[1]+20));ok('the curled-up cat faces right on the left side',amber(e) and bg(g) and not bg(b) and max(b)<45,(e,g,b))
+# the soft cat lies with its head toward the screen, and a click on the head counts too
+plum=lambda c:c[0]>c[1]+8 and c[2]>c[1]+8 and max(c)<110
+sh(S+' call dot.set_face --name soft_cat');time.sleep(1.5);shot('a10');h,b,o=px((L[0]+32,L[1]+10),(L[0]-20,L[1]+15),(L[0]+46,L[1]+16));ok('the soft cat lies facing right on the left side',plum(h) and plum(b) and bg(o),(h,b,o))
+vp('m',L[0]+34,L[1]+6,'l');ok('a click on its head opens the fan',wait(fan));time.sleep(.9);shot('a11');vp('m',640,300);closed();time.sleep(.8)
 for f in ('colon','hands','cat','eyes'): sh(S+f' call dot.set_face --name {f}');time.sleep(.6)
 time.sleep(1);p=px(EAR(L),TAIL(L,1),(L[0]+20,L[1]-29),(L[0]+36,L[1]-4));ok('nothing of the cat stays behind',all(map(bg,p)),p)
 # small and out of the way over a fullscreen window
