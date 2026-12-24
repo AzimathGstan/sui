@@ -2,7 +2,7 @@
 # private session bus (from dbus-run-session), private system bus with pretend NetworkManager and BlueZ, then the test copy of sui
 # usage: rig.sh [note]   "note": another program owns the messages first
 . "$(dirname "$0")/env.sh"
-export SUI_SOCKET=$T/r.sock XDG_CONFIG_HOME=$T/rcfg XDG_STATE_HOME=$T/rst XDG_CACHE_HOME=$T/rcache CLIPHIST_DB_PATH=$T/rcache/clip.db SUI_DEBUG=1 SUI_POLKIT_HELPER=$T/helper.sock
+export SUI_SOCKET=$T/r.sock XDG_CONFIG_HOME=$T/rcfg XDG_STATE_HOME=$T/rst XDG_CACHE_HOME=$T/rcache CLIPHIST_DB_PATH=$T/rcache/clip.db SUI_DEBUG=1 SUI_POLKIT_HELPER=$T/helper.sock SUI_POWER=$T/power
 export PATH=$T/stub:$PATH
 mkdir -p $T/rcfg/sui $T/rcache; echo "$DBUS_SESSION_BUS_ADDRESS" > $T/bus.txt
 exec 3< <(exec dbus-daemon --session --nofork --print-address=1 --address=unix:path=$T/sys.sock 2>/dev/null); B=$!; read -r A <&3

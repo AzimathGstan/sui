@@ -23,7 +23,9 @@ pub struct Env {
     pub nets: Value, pub blues: Value, pub clips: Value, pub tunes: Value, tuned: Instant, copying: Option<u64>, asked: Option<(u64, Mode)>, looks: u32, busy: Option<(u64, String)>, trouble: Option<(String, String)>, vol_busy: Option<u64>, vol_next: Option<i64>, vol_mine: Instant,
 }
 impl Env {
-    pub fn cat(&self) -> bool { matches!(self.face(), "cat" | "black_cat") }
+    pub fn cat(&self) -> bool { matches!(self.face(), "cat" | "black_cat" | "curled_cat") }
+    /// The battery is nearly empty and nothing is charging it. The eyes show it.
+    pub fn low(&self) -> bool { self.load["battery"]["low"] == true }
     pub fn face(&self) -> &str { self.st["config"]["face"].as_str().unwrap_or("eyes") }
     pub fn asks(&self) -> &[Value] { self.st["asks"].as_array().map_or(&[], |a| a) }
     /// The chosen player, or the first one.
@@ -581,7 +583,21 @@ impl Ui {
             if up { e.later(m.id, 1500, T::Blink); e.later(m.id, 700, T::Think); e.later(m.id, 3000, T::Watch); } else { for t in [T::Blink, T::Think, T::Watch] { e.cancel(m.id, t); } }
         }
     }
+    /// The dot looks at the battery once a minute, and tells how full it is when it starts to run low.
+    fn power(&mut self) {
+        let was = self.e.low();
+        if !self.e.load.is_object() { return; }
+        self.e.load["battery"] = json!(crate::daemon::battery());
+        let now = self.e.low();
+        if was == now { return; }
+        for m in &mut self.mons {
+            if now && !m.open { m.flash = format!("{}%", self.e.load["battery"]["level"]); self.e.later(m.id, 6000, T::Flash); }
+            m.aim(&self.e, 14.0);
+            m.dirty = true;
+        }
+    }
     fn minute(&mut self) {
+        self.power();
         for i in 0..self.mons.len() {
             let (m, e) = (&mut self.mons[i], &self.e);
             if !m.open && !m.full && !e.asleep && !m.roll && (e.cat() || e.face() == "eyes") { m.look = (0.0, 3.0); e.later(m.id, 700, T::Look); }
@@ -597,7 +613,7 @@ impl Ui {
             T::Open => { m.s[B].t = 1.0; m.dirty = true; }
             T::Look => { m.look = (0.0, 0.0); m.aim(e, 14.0); self.blink(i) }
             T::Think => self.think(i),
-            T::Watch => { e.later(id, 3000, T::Watch); self.think(i) }
+            T::Watch => { e.later(id, 3000, T::Watch); if e.low() { self.power(); } self.think(i) }
             T::Land => if m.roll { m.look_turn(true); m.aim(e, 18.0) },
             T::Unroll => { m.roll = false; m.look = (0.0, 0.0); m.aim(e, 24.0); e.later(id, 700, T::Think); self.blink(i) }
             T::Bye => if m.open && m.q.is_empty() { self.close(i) },
@@ -635,11 +651,15 @@ impl Ui {
     /// The picture is cut to size by a helper, so the full-size original never enters our memory.
     fn draw_wallpaper(&mut self, i: usize) {
         let (m, e) = (&mut self.mons[i], &self.e);
-        let Some(w) = &mut m.wall else { return };
+        // The scale can arrive before the size does.
+        let Some(w) = m.wall.as_mut().filter(|w| w.ready) else { return };
         let src = e.st["config"]["wallpaper"].as_str().unwrap_or("").replacen('~', &std::env::var("HOME").unwrap_or_default(), if e.st["config"]["wallpaper"].as_str().is_some_and(|s| s.starts_with("~/")) { 1 } else { 0 });
         let size = format!("{}x{}", (w.w as f64 * m.scale).ceil(), (w.h as f64 * m.scale).ceil());
         let stamp = std::fs::metadata(&src).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-        let f = cache_dir().join(format!("wall-{size}-{stamp}-{}.png", src.replace(['/', '%'], "%").chars().rev().take(80).collect::<String>()));
+        // Not the path itself: magick fills in a number for "%d" in a file name.
+        let mut name = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&src, &mut name);
+        let f = cache_dir().join(format!("wall-{size}-{stamp}-{:016x}.png", std::hash::Hasher::finish(&name)));
         if !f.exists() {
             let _ = std::fs::create_dir_all(cache_dir());
             let ok = std::process::Command::new("magick").args([&format!("{src}[0]"), "-auto-orient", "-resize", &format!("{size}^"), "-gravity", "center", "-extent", &size, "-depth", "8"]).arg(&f).status().is_ok_and(|s| s.success());

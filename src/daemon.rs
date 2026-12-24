@@ -21,7 +21,20 @@ struct Daemon {
 }
 const LIMIT: usize = 1 << 20;
 
-/// Memory, swap and processor use. Only read when somebody asks.
+/// The battery of the computer itself, not of a mouse or headphones. `None` without one.
+pub fn battery() -> Option<Value> {
+    let dir = std::env::var_os("SUI_POWER").unwrap_or("/sys/class/power_supply".into());
+    let (mut full, mut states) = (vec![], vec![]);
+    for d in std::fs::read_dir(dir).ok()?.flatten() {
+        let get = |k: &str| std::fs::read_to_string(d.path().join(k)).unwrap_or_default().trim().to_string();
+        if get("type") != "Battery" || get("scope") == "Device" { continue }
+        if let Ok(n) = get("capacity").parse::<i64>() { full.push(n.clamp(0, 100)); states.push(get("status")); }
+    }
+    let level = full.iter().sum::<i64>() / (full.len() as i64).max(1);
+    let is = |s: &str| states.iter().any(|x| x == s);
+    (!full.is_empty()).then(|| json!({ "level": level, "charging": is("Charging"), "low": level <= 15 && is("Discharging") && !is("Charging") }))
+}
+/// Memory, swap, processor use and the battery. Only read when somebody asks.
 pub fn system(prev: &mut (u64, u64)) -> Value {
     let m = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let g = |k: &str| m.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix(':')?.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(0.0);
@@ -31,7 +44,7 @@ pub fn system(prev: &mut (u64, u64)) -> Value {
     let (all, idle) = (v.iter().sum::<u64>(), v.get(3).unwrap_or(&0) + v.get(4).unwrap_or(&0));
     let (da, di) = (all.saturating_sub(prev.0), idle.saturating_sub(prev.1));
     *prev = (all, idle);
-    json!({ "memory": used(g("MemTotal"), g("MemAvailable")), "swap": used(g("SwapTotal"), g("SwapFree")), "cpu": if da > 0 { (100.0 * (da - di.min(da)) as f64 / da as f64).round() as i64 } else { 0 } })
+    json!({ "memory": used(g("MemTotal"), g("MemAvailable")), "swap": used(g("SwapTotal"), g("SwapFree")), "cpu": if da > 0 { (100.0 * (da - di.min(da)) as f64 / da as f64).round() as i64 } else { 0 }, "battery": battery() })
 }
 
 /// Starts a helper that must not become a zombie or hold our descriptors.

@@ -3,6 +3,8 @@ name = "sui"
 version = "0.1.0"
 edition = "2021"
 description = "Simple Unified Interactive: a small desktop shell"
+license = "MIT"
+repository = "https://github.com/AzimathGstan/sui"
 
 [dependencies]
 cairo-rs = { version = "0.22", features = ["png"] }
