@@ -64,7 +64,7 @@ pub struct Mon {
     pub keyed: bool, /// Where in the track the knob is being dragged, from 0 to 1.
     pub seek: Option<f64>,
     /// The resting cat without its eyes, and what it was drawn for: side of the tail, avatar, theme and scale.
-    coat: std::cell::RefCell<Option<((i32, [bool; 2], u32, u64), ImageSurface)>>,
+    coat: std::cell::RefCell<Option<((i32, cat::Kind, u32, u64), ImageSurface)>>,
     pub pieces: Vec<Piece>, pub desk: Value, pub full: bool, pub hover: Hover, pub over: bool, pub drag: bool, held: bool, pub dial: bool,
     pub dirty: bool, pub waiting: bool, run: bool, last: Instant, posted: (i32, i32), drawn: (Vec<i32>, String, u32), pub scan: Option<crate::ui::Scan>, pub moved: Option<Instant>, pub frames: u32, pub cost: f64,
 }
@@ -76,9 +76,10 @@ impl Mon {
             coat: Default::default(), pieces: vec![], desk: Value::Null, full: false, hover: Hover::None, over: false, drag: false, held: false, dial: false, dirty: false, waiting: false, run: false, last: Instant::now(), posted: (i32::MIN, 0), drawn: (vec![], String::new(), 0), scan: None, moved: None, frames: 0, cost: 0.0 }
     }
     pub fn centre(&self, p: (f64, f64)) -> (f64, f64) { let m = if self.full && !self.open { 17.0 } else { EDGE }; (m + p.0 * (self.w - 2.0 * m), m + p.1 * (self.h - 2.0 * m)) }
-    fn spot_box(&self) -> [i32; 4] { let r = self.s[R].t as i32 + 1; [BOX / 2 - r, BOX / 2 - r, 2 * r, 2 * r] }
+    /// Where a click lands on the dot. The soft cat is wider than the others.
+    fn spot_box(&self, e: &Env) -> [i32; 4] { let r = self.s[R].t as i32 + 1; let w = if r > 20 && e.face() == "soft_cat" { r + 14 } else { r }; [BOX / 2 - w, BOX / 2 - r, 2 * w, 2 * r] }
     /// While the button is down, the pointer may run ahead of the dot without losing it.
-    pub fn reach(&mut self, e: &Env, held: bool) { self.held = held; let b = if held { [0, 0, BOX, BOX] } else { self.spot_box() }; if let Some(d) = &self.dot { d.region(&e.g, &[b]); d.wl.commit(); } }
+    pub fn reach(&mut self, e: &Env, held: bool) { self.held = held; let b = if held { [0, 0, BOX, BOX] } else { self.spot_box(e) }; if let Some(d) = &self.dot { d.region(&e.g, &[b]); d.wl.commit(); } }
     pub fn fold(&mut self, e: &Env) { self.s[P4] = Spring::default(); self.pieces.clear(); self.drawn.0.clear(); self.draw_small(e, false); }
     /// The small surface shows the dot again, wherever it is now.
     pub fn back(&mut self, e: &Env) { self.drawn.0.clear(); self.draw_small(e, false); }
@@ -131,6 +132,7 @@ impl Mon {
         let told = !self.flash.is_empty() || !self.sig.is_empty();
         let face = if told && !e.cat() { "eyes" } else { e.face() };
         if small { set(&[(AX, 0.0), (AY, 0.0), (AW, 6.0), (AH, 6.0), (BX, 0.0), (BY, 0.0), (BW, 6.0), (BH, 6.0), (TS, 0.0), (TY, 0.0)]); }
+        else if e.face() == "soft_cat" { let z = 8.0 + self.wide / 4.0; let h = if e.asleep { 2.2 } else { 9.6 }; let (x, y) = (lx * 0.5, ly * 0.6); set(&[(AX, x - 8.0), (AY, y), (AW, z), (AH, h), (BX, x + 8.0), (BY, y), (BW, z), (BH, h), (TY, 6.0), (TS, 0.76)]); }
         else if e.face() == "curled_cat" { let z = 4.8 + self.wide / 6.0; let h = if e.asleep { 1.4 } else { 5.2 }; let (x, y) = (lx * 0.45, ly * 0.5 - 2.0); set(&[(AX, x - 4.3), (AY, y), (AW, z), (AH, h), (BX, x + 4.3), (BY, y), (BW, z), (BH, h), (TY, 11.0), (TS, 0.8)]); }
         else if e.cat() { let h = if e.asleep { 2.5 } else { 9.5 }; let z = 8.5 + self.wide / 4.0; set(&[(AX, lx - 9.0), (AY, ly - 6.5), (AW, z), (AH, h), (BX, lx + 9.0), (BY, ly - 6.5), (BW, z), (BH, h), (TY, 10.0), (TS, 0.83)]); }
         else if face == "eyes" { let z = 9.0 + self.wide; let h = if e.asleep { 2.5 } else { z }; set(&[(AX, lx - 8.0), (AY, ly - 8.0), (AW, z), (AH, h), (BX, lx + 8.0), (BY, ly - 8.0), (BW, z), (BH, h), (TY, 9.0), (TS, 0.85)]); }
@@ -580,7 +582,7 @@ impl Mon {
         let look = (self.s[R..=B].iter().map(|s| (s.c * 20.0).round() as i32).chain(tail).collect::<Vec<_>>(), self.label(e), e.theme.age * 2 + self.red(e) as u32);
         let mut sent = true;
         if look != self.drawn {
-            if !self.held { d.region(&e.g, &[self.spot_box()]); }
+            if !self.held { d.region(&e.g, &[self.spot_box(e)]); }
             sent = d.paint(&e.g, self.scale, frame, Some(SPOT), |cr| self.draw_dot(cr, e, BOX as f64 / 2.0, BOX as f64 / 2.0));
             if sent { self.drawn = look } else { self.dirty = true; d.commit(&e.g, frame); sent = true; }
         } else if moved { d.commit(&e.g, frame); } else { sent = false; }
@@ -614,14 +616,15 @@ impl Mon {
     fn draw_dot(&self, cr: &Context, e: &Env, cx: f64, cy: f64) {
         let (s, t) = (|k: usize| self.s[k].c, &e.theme);
         if e.cat() {
-            let black = e.face() != "cat";
+            let kind = cat::Kind::of(e.face()).unwrap_or(cat::Kind::Light);
             let _ = cr.save();
             cr.translate(cx, cy);
-            let pose = cat::Pose { r: s(R).max(1.0), side: self.tail(), sway: [s(W), s(TIP)], eyes: [[s(AX), s(AY), s(AW), s(AH)], [s(BX), s(BY), s(BW), s(BH)]], open: s(B).clamp(0.12, 1.1), happy: self.wide > 0.0 && !e.asleep, iris: if self.red(e) { t.alert } else { cat::fur(t, black).2 }, black, curled: e.face() == "curled_cat" };
+            let side = self.tail();
+            let pose = cat::Pose { r: s(R).max(1.0), side, sway: [s(W), s(TIP)], eyes: [[s(AX), s(AY), s(AW), s(AH)], [s(BX), s(BY), s(BW), s(BH)]], open: s(B).clamp(0.12, 1.1), happy: self.wide > 0.0 && !e.asleep, iris: if self.red(e) { t.alert } else { cat::fur(t, kind).2 }, kind };
             let (half, z) = (SPOT[1] as f64 / 2.0, self.scale);
             // Only where its pixels fall exactly on those of the screen. Anywhere else it would look soft.
             if pose.sway == [0.0; 2] && pose.r == 26.0 && [cx, cy].iter().all(|v| ((v - half) * z).fract() == 0.0) {
-                let (mut c, key) = (self.coat.borrow_mut(), ((pose.side * 100.0) as i32, [black, pose.curled], t.age, z.to_bits()));
+                let (mut c, key) = (self.coat.borrow_mut(), ((pose.side * 100.0) as i32, kind, t.age, z.to_bits()));
                 if c.as_ref().is_none_or(|c| c.0 != key) {
                     *c = ImageSurface::create(Format::ARgb32, (2.0 * half * z).ceil() as i32, (2.0 * half * z).ceil() as i32).ok().map(|s| { if let Ok(q) = Context::new(&s) { q.scale(z, z); q.translate(half, half); cat::coat(&q, t, &pose); } (key, s) });
                 }
@@ -630,7 +633,7 @@ impl Mon {
             cat::eyes(cr, &pose);
             let _ = cr.restore();
             let (k, l) = (s(TS), self.label(e));
-            if k > 0.2 { e.labels.borrow_mut().put(cr, &t.font, &l, (cx, (cy + s(TY)).round()), ((if l.chars().count() > 5 { 13.0 } else { 15.0 }) * k * 8.0).round() / 8.0, 1.0, self.scale, cat::fur(t, black).1); }
+            if k > 0.2 { e.labels.borrow_mut().put(cr, &t.font, &l, (cx + kind.text(side), (cy + s(TY)).round()), ((if l.chars().count() > 5 { 13.0 } else { 15.0 }) * k * 8.0).round() / 8.0, 1.0, self.scale, cat::fur(t, kind).1); }
             return;
         }
         cr.new_path();
