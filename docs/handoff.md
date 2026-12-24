@@ -14,19 +14,42 @@ The user's last requests, all built:
 4. "A weird left shift animation when click and close": fixed. Hyprland's own open animation drew a second, shifted dot.
 5. "Calendar shall be cell based": it was a fan of weeks, now it is a grid of day tiles.
 
-The user has not yet seen 1, 2, 3 and 5 on their real desktop, so expect remarks about looks.
+The user has started sui on the real desktop of the second computer and opened the fan there. They have not commented on 1, 2, 3 and 5 yet, so expect remarks about looks.
 
 ## Questions waiting for the user
 
-These were asked and not answered. Ask again, and don't do them unasked:
+Don't do these unasked.
 
-1. **Shortcuts.** Opening the dot without the mouse still needs one. May two be added to the Hyprland config: tapping Super opens the dot when `ii` is off (`sui call dot.toggle`), and Super+V opens the clipboard (`sui call dot.open --what clipboard`)?
+1. **Super+V** for the clipboard (`sui call dot.open --what clipboard`). It was offered together with Super, and the user chose only Super.
 
 Not asked yet, worth raising when `ii` is really replaced:
 
 2. Should sui start at login?
 3. Should sui's config name the current wallpaper? `ii` draws it today.
 4. Should the last 20 messages of `ii` be loaded once? They are in `~/.cache/quickshell/notifications/notifications.json`.
+
+## Super opens the dot
+
+The user asked for this on 2026-12-24. It is set on the second computer only, in `~/.config/hypr/custom/keybinds.lua`, which is not part of this repo. For another computer, with the path changed to where the repo is:
+
+```lua
+for _, key in ipairs({ "SUPER_L", "SUPER_R" }) do
+    hl.unbind("SUPER + " .. key)
+    hl.bind("SUPER + " .. key, hl.dsp.exec_cmd(
+        "/storage/work/sui/target/release/sui call dot.toggle" ..
+        " || qs -c $qsConfig ipc call search toggle || pkill fuzzel || fuzzel"
+    ), { release = true, description = "Shell: Toggle the dot" })
+end
+```
+
+The unbind removes only the `ii` search. The bindings `ii` uses to show workspace numbers while Super is held stay. Tested in the hidden desktop: tap opens, tap again closes, Super+C does not open it, typing after a tap works, and the search opens when sui is stopped. To press Super there with `wtype`, set `input.resolve_binds_by_sym = true` first.
+
+## Results on the second computer (Hyprland 0.57.2)
+
+- `cargo test`: 14 of 14. `fan_test`: 21 of 22. The failure is "dragging the knob does not jump yet". It looks like a fault of the test: the pretend mouse exits between steps, and the button seems to be released then. In one continuous drag the seek came only after letting go, as it should.
+- `leak3`: 41 MB at start, 48 MB after 44 openings and then flat, peak 50 MB.
+- CPU awake and idle: 0.12%, **over the 0.1% limit**. Calendar 0.2%, player 0.4%, clipboard fan 1.7% (0.9% on the first computer). Not looked into yet.
+- The other suites were not run there.
 
 ## Not tested
 
@@ -39,7 +62,7 @@ Not asked yet, worth raising when `ii` is really replaced:
 - Only the repo moved. sui's settings (`~/.config/sui`), the dot's position and the log (`~/.local/state/sui`) stayed on the old computer, and so did the Hyprland and `ii` configs. Check what this computer has before assuming anything about them.
 - To build: Rust, and the libraries `cairo`, `pango`, `wayland`, `libxkbcommon`, `libpulse`, `dbus`. When running, sui also uses `cliphist`, `wl-clipboard`, `imagemagick`, `grim` and `slurp`.
 - The clipboard fan is empty unless something records: `wl-paste --watch cliphist store`.
-- The memory and CPU numbers are from the old computer. Measure again here.
+- The memory and CPU numbers in `docs/design.md` are from the first computer. Those of the second are above.
 
 ## Testing the dot
 
