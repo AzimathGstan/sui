@@ -32,7 +32,8 @@ pub fn battery() -> Option<Value> {
     }
     let level = full.iter().sum::<i64>() / (full.len() as i64).max(1);
     let is = |s: &str| states.iter().any(|x| x == s);
-    (!full.is_empty()).then(|| json!({ "level": level, "charging": is("Charging"), "low": level <= 15 && is("Discharging") && !is("Charging") }))
+    let plugged = !is("Discharging") || is("Charging");
+    (!full.is_empty()).then(|| json!({ "level": level, "charging": is("Charging"), "plugged": plugged, "low": level <= 15 && !plugged }))
 }
 /// Memory, swap, processor use and the battery. Only read when somebody asks.
 pub fn system(prev: &mut (u64, u64)) -> Value {
@@ -318,11 +319,12 @@ pub fn run(ui: bool) -> Res<()> {
     let small = || std::thread::Builder::new().stack_size(256 * 1024);
     { let (l, w) = (link.clone(), aw.clone()); small().name("audio".into()).spawn(move || audio::run(l, arx, w))?; }
     { let (l, w) = (link.clone(), bw.clone()); small().name("bus".into()).spawn(move || bus::run(l, brx, w, ui))?; }
+    { let l = link.clone(); small().name("camera".into()).spawn(move || crate::camera::run(l))?; }
 
     let mut d = Daemon { state: Map::new(), hypr: Hypr::new(), clients: HashMap::new(), waiting: HashMap::new(), next: 0, asks: vec![], audio: (atx, aw), bus: (btx, bw), log: None, cpu: (0, 0), locks: VecDeque::new(), link };
     d.reload();
     for k in ["audio", "media", "network", "bluetooth", "unlock"] { d.set(k, Value::Null); }
-    for k in ["asks", "tray", "windows"] { d.set(k, json!([])); }
+    for k in ["asks", "tray", "windows", "microphone", "camera"] { d.set(k, json!([])); }
     d.set("desktop", json!({ "monitors": [] }));
     d.set("notifications", json!({ "mine": false, "list": [] }));
     let dark = Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "color-scheme"]).stderr(Stdio::null()).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("dark"));

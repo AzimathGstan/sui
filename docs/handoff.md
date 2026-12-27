@@ -1,32 +1,31 @@
-# Handoff, 2026-12-24
+# Handoff, 2026-12-28
 
-The user stopped work on one computer and continues on another with a new agent. Read `CLAUDE.md` first, then this, then "As built" in `docs/design.md`. Delete this file once it is out of date.
+The user works on two computers through this repo, each time with a new agent. Pull first. Read `CLAUDE.md`, then this, then "As built" in `docs/design.md`.
 
 ## Where things stand
 
-Version 0.1 is built and all tests pass, but only in a hidden test desktop. The user runs sui beside `ii` (their Quickshell desktop) and wants to replace `ii` with it. No work is half done.
+Version 0.1 is built and in use: the user runs sui beside `ii` (their Quickshell desktop) and wants to replace `ii` with it. No work is half done.
 
-The user's last requests, all built:
+Built last, asked for by the user on 2026-12-26 and running on their desktop:
 
-1. A calendar, a media player and clipboard history at the dot.
-2. sui shows the password prompts (polkit). Escape or one minute without an answer refuses.
-3. Everything can be controlled with the keyboard alone.
-4. "A weird left shift animation when click and close": fixed. Hyprland's own open animation drew a second, shifted dot.
-5. "Calendar shall be cell based": it was a fan of weeks, then a flat grid. Since 2026-12-25 it is a ring of days around the dot, after the user's sketch.
+1. The cats react: a microphone in the tail and a camera on the head. The headphones for music are our addition.
+2. The battery is the background of the row with the Wi-Fi. While unplugged, the avatar has a small coloured edge. This is the fifth design; `CLAUDE.md` lists the ones they turned down. They have not commented on this one yet.
+3. The dot goes to the right side first, and stays at an edge.
 
-The user has started sui on the real desktop of the second computer and opened the fan there. They have not commented on 1, 2, 3 and 5 yet, so expect remarks about looks.
+The exact battery percentage is no longer in the fan, only in `sui get system.battery`. The user was offered a small spot for it and has not answered.
 
 ## Questions waiting for the user
 
 Don't do these unasked.
 
-1. **Super+V** for the clipboard (`sui call dot.open --what clipboard`). It was offered together with Super, and the user chose only Super.
+1. **The address in the commits.** Before the repo goes public, all commits could carry GitHub's no-reply address instead. It was offered on 2026-12-26. It rewrites the history, so it needs a force-push and a fresh clone on the other computer.
+2. **Super+V** for the clipboard (`sui call dot.open --what clipboard`). It was offered together with Super, and the user chose only Super.
 
 Not asked yet, worth raising when `ii` is really replaced:
 
-2. Should sui start at login?
-3. Should sui's config name the current wallpaper? `ii` draws it today.
-4. Should the last 20 messages of `ii` be loaded once? They are in `~/.cache/quickshell/notifications/notifications.json`.
+3. Should sui start at login?
+4. Should sui's config name the current wallpaper? `ii` draws it today.
+5. Should the last 20 messages of `ii` be loaded once? They are in `~/.cache/quickshell/notifications/notifications.json`.
 
 ## Super opens the dot
 
@@ -55,7 +54,14 @@ The unbind removes only the `ii` search. The bindings `ii` uses to show workspac
 - With the S-shaped tail and the wallpaper fix (2026-12-25): every suite except `daemon_test`, without a new failure. Memory 44 MB after 44 openings, peak 46 MB. Idle CPU side by side: 0.18% with the eyes, 0.16% with the cat, so no difference.
 - The wallpaper did not show when its folder ended in "d", "o" or "x": `magick` reads `%d` in a file name as a number. Fixed, and `wall_test` checks it.
 - With the battery, the curled-up and the soft cat (2026-12-25): every suite again, with `bat_test` new. Idle CPU depends on how often a tail happens to swing: 0.2% with the eyes, 0.1 to 0.4% with a cat, over 45 seconds with nothing else running. A swing is about 50 frames: 14 ms of drawing with the black cat, 24 with the soft one.
-- `daemon_test` was not run there.
+- With reactions, the battery row, the coloured edge and the pull to the edge (2026-12-26): every suite except `daemon_test`, with `react_test` new. The one failure is still the knob in `fan_test`. Memory 42 MB after 44 openings, peak 44 MB. Idle CPU over 45 seconds, one monitor at scale 1.6: 0.18% with the eyes, 0.16 to 0.34% with the soft cat. The higher numbers seen before came from the cat being redrawn at fractional scales, which is fixed.
+- On the real desktop, sui named the program that was using the microphone. **A real camera and really pulling the charger were not tried.**
+- `daemon_test` (2026-12-28): 32 of 32, its first run there.
+
+## Known faults
+
+- `sui list | head` ends with a Rust panic message ("Broken pipe"), because the reader closes early. Harmless, but ugly in scripts. Not fixed yet.
+- `fan_test`: the knob, see above.
 
 ## Not tested
 
@@ -84,15 +90,16 @@ bash nest_down.sh               # at the end
 
 | Suite | Needs |
 |---|---|
-| `bat_test` (over a minute), `fan_test`, `cal_test`, `face_test`, `wall_test`, `pick_test`, `agent_test`, `radio_test`, `ui_test`, `win_test`, `nine_test`, `nine2_test`, `drag_test` | `. ./up.sh` |
+| `bat_test` (over a minute), `fan_test`, `cal_test`, `face_test`, `react_test`, `wall_test`, `pick_test`, `agent_test`, `radio_test`, `ui_test`, `win_test`, `nine_test`, `nine2_test`, `drag_test` | `. ./up.sh` |
 | `note_test` | `. ./up.sh note` |
 | `pol_test` (over a minute) | `touch pol.held` before `. ./up.sh`, `rm pol.held` after it |
-| `daemon_test` | `dbus-run-session -- python3 daemon_test.py` |
+| `daemon_test` | `. ./up.sh`, then `DBUS_SYSTEM_BUS_ADDRESS=unix:path=$T/sys.sock dbus-run-session -- python3 daemon_test.py`, so that it never talks to the real system bus |
 | `leak3` (memory and CPU, over a minute) | `. ./up.sh` |
 
 - `SUI_BIN=/path/to/sui` before `. ./up.sh` tests another build than `target/release/sui`.
 - Before opening the dot from a script, put the pointer on the monitor you look at. The dot opens on the monitor in use, and closing a fan can hand the focus to the other one.
-- `up_left.sh` instead of `up.sh` puts the dot at the left edge, where the user keeps it.
+- Changing `test.lua` while the hidden desktop runs makes it reload and mix up its monitors. `ui_test` and `nine_test` may leave the second one at another scale; `nest_down.sh` and `nest_up.sh` start clean.
+- `up_left.sh` instead of `up.sh` puts the dot at the left edge.
 - After `. ./env.sh` the shell points at the hidden desktop. Use another shell for the real one.
 - Some suites save screenshots next to themselves. Look at them: the tests do not judge looks.
 - After moving to this folder, `fan_test`, `pick_test`, `agent_test` and `pol_test` were run from here. The other suites passed from the old folder, on the same build.

@@ -52,7 +52,7 @@ def ring(i,r=82):
 sh(S+' call dot.toggle');wait(fan);time.sleep(.5);vp('m',*ring(2),'w',100,'l','w',350,'m',*[D[0]+math.cos(math.radians(-135-30))*130,D[1]+math.sin(math.radians(-135-30))*130],'d','g',D[0]+math.cos(math.radians(-135+30))*130,D[1]+math.sin(math.radians(-135+30))*130,300,'u');time.sleep(.3);shot('u3')
 ok('dragging the dial sets the volume',80<=lvl()<=95,lvl());closed()
 v=lvl();time.sleep(.6);vp('m',*D,'w',100,'s',2,'w',100);ok('scrolling on the dot changes the volume',wait(lambda:lvl()<v),(v,lvl()));vp('m',300,300);time.sleep(1.5)
-vp('m',*D,'w',50,'d','g',200,150,400,'u');ok('dragging moves the dot',wait(lambda:abs(dot()[0]-170)<14 and abs(dot()[1]-120)<14),dot());time.sleep(.7);ok('its place is remembered','T1' in open(T+'/rst/sui/dot.json').read())
+vp('m',*D,'w',50,'d','g',200,150,400,'u');ok('dragging moves the dot, and near an edge it goes on to the edge',wait(lambda:abs(dot()[0]-170)<14 and dot()[1]==6),dot());time.sleep(.7);ok('its place is remembered','T1' in open(T+'/rst/sui/dot.json').read())
 vp('m',640,400);sh(S+' call dot.toggle');wait(fan);time.sleep(.5);shot('u4');closed();time.sleep(.3)
 x,y=dot();vp('m',x+30,y+30,'w',50,'d','g',640,30,400,'u');time.sleep(.6);vp('m',640,600);sh(S+' call dot.toggle');wait(fan);time.sleep(.5);shot('u5');typ('fil');time.sleep(.5);shot('u6');closed();time.sleep(.3)
 x,y=dot();vp('m',x+30,y+30,'w',50,'d','g',1270,795,500,'u');time.sleep(.8);ok('and dragged home again',dot()==HOME,dot());vp('m',300,300)

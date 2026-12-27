@@ -21,7 +21,7 @@ impl Spring {
 // The springs of a dot. Eye and text places are relative to its middle.
 pub const X: usize = 0; pub const Y: usize = 1; const R: usize = 2; const AX: usize = 3; const AY: usize = 4; const AW: usize = 5; const AH: usize = 6;
 const BX: usize = 7; const BY: usize = 8; const BW: usize = 9; const BH: usize = 10; const TY: usize = 11; const TS: usize = 12; pub const B: usize = 13;
-const P1: usize = 14; const P2: usize = 15; const P3: usize = 16; const P4: usize = 17; const M: usize = 18; const P5: usize = 19; const D: usize = 20; const W: usize = 21; const TIP: usize = 22; const N: usize = 23;
+const P1: usize = 14; const P2: usize = 15; const P3: usize = 16; const P4: usize = 17; const M: usize = 18; const P5: usize = 19; const D: usize = 20; const W: usize = 21; const TIP: usize = 22; const PROP: usize = 23; const N: usize = 26;
 /// Distance from the screen edge to the middle of a dot at rest there.
 pub const EDGE: f64 = 36.0;
 /// The surface around a resting dot. Only the middle is ever painted. The rest is there for dragging: Hyprland lets go of a
@@ -63,8 +63,8 @@ pub struct Mon {
     inward: f64, pub away: bool, /// `hover` was set with the keyboard, and gets a frame.
     pub keyed: bool, /// Where in the track the knob is being dragged, from 0 to 1.
     pub seek: Option<f64>,
-    /// The resting cat without its eyes, and what it was drawn for: side of the tail, avatar, theme and scale.
-    coat: std::cell::RefCell<Option<((i32, cat::Kind, u32, u64), ImageSurface)>>,
+    /// The resting cat without its eyes, and what it was drawn for: side of the tail, avatar, theme, then scale, place and battery, and what it holds.
+    coat: std::cell::RefCell<Option<((i32, cat::Kind, u32, [u64; 4], [f64; 3]), ImageSurface)>>,
     pub pieces: Vec<Piece>, pub desk: Value, pub full: bool, pub hover: Hover, pub over: bool, pub drag: bool, held: bool, pub dial: bool,
     pub dirty: bool, pub waiting: bool, run: bool, last: Instant, posted: (i32, i32), drawn: (Vec<i32>, String, u32), pub scan: Option<crate::ui::Scan>, pub moved: Option<Instant>, pub frames: u32, pub cost: f64,
 }
@@ -97,6 +97,14 @@ impl Mon {
         self.home = self.at;
         self.aim(e, 60.0);
         for k in [X, Y] { self.s[k].c = self.s[k].t; self.s[k].v = 0.0; }
+    }
+    /// Where a dot belongs that is let go at a place. Near an edge it goes all the way to it, so only the middle of the screen can keep it.
+    pub fn settle(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        let (w, h) = (self.w - 2.0 * EDGE, self.h - 2.0 * EDGE);
+        let pull = |v: f64, len: f64, near: f64| if v * len < near { 0.0 } else if (1.0 - v) * len < near { 1.0 } else { v };
+        let (dx, dy) = (x.min(1.0 - x) * w, y.min(1.0 - y) * h);
+        // The nearest edge pulls from far, and the other one only right in the corner.
+        (pull(x, w, if dx <= dy { 170.0 } else { 24.0 }), pull(y, h, if dy < dx { 170.0 } else { 24.0 }))
     }
     pub fn card(&self) -> bool { !matches!(self.mode, Fan | Vol | Peek | Media) && !self.sub() }
     /// A fan with a list on its blades.
@@ -142,6 +150,8 @@ impl Mon {
             let (a, g, z) = ((t.tm_hour as f64 % 12.0 + t.tm_min as f64 / 60.0) * PI / 6.0, t.tm_min as f64 * PI / 30.0, 11.0 + self.wide);
             set(&[(AX, a.sin() * 10.0), (AY, -a.cos() * 10.0), (AW, z), (AH, if e.asleep { 3.0 } else { z }), (BX, g.sin() * 18.0), (BY, -g.cos() * 18.0), (BW, 6.0), (BH, if e.asleep { 2.0 } else { 6.0 }), (TS, 0.0), (TY, 0.0)]);
         }
+        let props = if small { [false; 3] } else { e.props() };
+        for k in 0..3 { self.s[PROP + k].t = props[k] as i32 as f64; }
         let shown = self.open || self.peek;
         let card = self.card();
         let on = |b: bool| if b { 1.0 } else { 0.0 };
@@ -481,9 +491,7 @@ impl Mon {
         let m = &e.st["media"];
         if !m.is_null() { l.push(("media".into(), pill(vec![Item::new(Kind::Text, if m["playing"] == true { "@pause" } else { "@play" }, m["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("Media")).note(m["artist"].as_str().unwrap_or("")).act(":media", Value::Null)]))); }
         let s = &e.load;
-        let mut meters = [("CPU", "cpu"), ("RAM", "memory"), ("Swap", "swap")].map(|(n, k)| Item::new(Kind::Meter, "", format!("{}%", s[k])).note(n)).to_vec();
-        let b = &s["battery"];
-        if !b.is_null() { meters.push(Item::new(Kind::Meter, "", format!("{}%", b["level"])).note(if b["charging"] == true { "Charging" } else { "Battery" })); }
+        let meters = [("CPU", "cpu"), ("RAM", "memory"), ("Swap", "swap")].map(|(n, k)| Item::new(Kind::Meter, "", format!("{}%", s[k])).note(n)).to_vec();
         l.push(("meters".into(), pill(meters)));
         let t = crate::ui::clock();
         l.push(("date".into(), pill(vec![Item::new(Kind::Text, "@cal", format!("{}, {:02}/{:02}", ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][t.tm_wday as usize % 7], t.tm_mday, t.tm_mon + 1)).act(":cal", Value::Null)])));
@@ -509,7 +517,7 @@ impl Mon {
         let mut busy = false;
         // The tip of the tail follows the rest of it, a little late and a little too far.
         self.s[TIP].t = self.s[W].c;
-        for k in 0..N { busy |= self.s[k].step(match k { B => 46.0, M => 13.0, D => 16.0, W => 11.0, TIP => 12.0, _ => self.om }, match k { W => 0.45, TIP => 0.6, _ => 2.0 }, dt, match k { B => 0.02, W | TIP => 0.04, P1..=D => 0.002, _ => 0.05 }); }
+        for k in 0..N { busy |= self.s[k].step(match k { B => 46.0, M => 13.0, D => 16.0, W => 11.0, TIP => 12.0, PROP.. => 16.0, _ => self.om }, match k { W => 0.45, TIP => 0.6, PROP.. => 1.1, _ => 2.0 }, dt, match k { B | PROP.. => 0.02, W | TIP => 0.04, P1..=D => 0.002, _ => 0.05 }); }
         for p in &mut self.pieces {
             if p.wait > 0.0 { p.wait -= dt; busy = true; continue }
             let (om, damp) = if p.live { (27.0, 1.75) } else { (34.0, 2.0) };
@@ -578,8 +586,8 @@ impl Mon {
         let at = (self.s[X].c.round() as i32 - BOX / 2, self.s[Y].c.round() as i32 - BOX / 2);
         let moved = at != self.posted;
         if moved { d.ls.set_margin(at.1, 0, 0, at.0); self.posted = at; }
-        let tail = if e.cat() { [self.s[W].c, self.s[TIP].c, self.tail()] } else { [0.0; 3] }.map(|v| (v * 100.0).round() as i32);
-        let look = (self.s[R..=B].iter().map(|s| (s.c * 20.0).round() as i32).chain(tail).collect::<Vec<_>>(), self.label(e), e.theme.age * 2 + self.red(e) as u32);
+        let tail = if e.cat() { [self.s[W].c, self.s[TIP].c, self.tail(), self.s[PROP].c, self.s[PROP + 1].c, self.s[PROP + 2].c] } else { [0.0; 6] }.map(|v| (v * 100.0).round() as i32);
+        let look = (self.s[R..=B].iter().map(|s| (s.c * 20.0).round() as i32).chain(tail).chain([e.drain().unwrap_or(-1) as i32]).collect::<Vec<_>>(), self.label(e), e.theme.age * 2 + self.red(e) as u32);
         let mut sent = true;
         if look != self.drawn {
             if !self.held { d.region(&e.g, &[self.spot_box(e)]); }
@@ -615,20 +623,25 @@ impl Mon {
     pub fn wag(&mut self, e: &Env) { if e.cat() && !e.asleep { self.s[W].v = 8.0; self.dirty = true; } }
     fn draw_dot(&self, cr: &Context, e: &Env, cx: f64, cy: f64) {
         let (s, t) = (|k: usize| self.s[k].c, &e.theme);
+        // While the computer runs on its battery, a coloured edge shows how that is doing.
+        let shine = e.drain().filter(|_| s(R) > 20.0).map(|n| charge(t, n as f64));
         if e.cat() {
             let kind = cat::Kind::of(e.face()).unwrap_or(cat::Kind::Light);
             let _ = cr.save();
             cr.translate(cx, cy);
             let side = self.tail();
-            let pose = cat::Pose { r: s(R).max(1.0), side, sway: [s(W), s(TIP)], eyes: [[s(AX), s(AY), s(AW), s(AH)], [s(BX), s(BY), s(BW), s(BH)]], open: s(B).clamp(0.12, 1.1), happy: self.wide > 0.0 && !e.asleep, iris: if self.red(e) { t.alert } else { cat::fur(t, kind).2 }, kind };
+            let pose = cat::Pose { r: s(R).max(1.0), side, sway: [s(W), s(TIP)], eyes: [[s(AX), s(AY), s(AW), s(AH)], [s(BX), s(BY), s(BW), s(BH)]], open: s(B).clamp(0.12, 1.1), happy: self.wide > 0.0 && !e.asleep, iris: if self.red(e) { t.alert } else { cat::fur(t, kind).2 }, kind, props: [s(PROP), s(PROP + 1), s(PROP + 2)], shade: shine };
             let (half, z) = (SPOT[1] as f64 / 2.0, self.scale);
-            // Only where its pixels fall exactly on those of the screen. Anywhere else it would look soft.
-            if pose.sway == [0.0; 2] && pose.r == 26.0 && [cx, cy].iter().all(|v| ((v - half) * z).fract() == 0.0) {
-                let (mut c, key) = (self.coat.borrow_mut(), ((pose.side * 100.0) as i32, kind, t.age, z.to_bits()));
+            if pose.sway == [0.0; 2] && self.s[PROP..].iter().chain(&self.s[X..=R]).all(|s| s.c == s.t) && pose.r == 26.0 {
+                // The picture starts at a whole pixel of the screen, whatever the scale is. Anywhere else it would look soft.
+                let from = [cx, cy].map(|v| ((v - half) * z).floor());
+                let mid = [cx * z - from[0], cy * z - from[1]];
+                let (mut c, key) = (self.coat.borrow_mut(), ((pose.side * 100.0) as i32, kind, t.age, [z, mid[0], mid[1], shine.map_or(-1.0, |_| e.drain().unwrap_or(0) as f64)].map(f64::to_bits), pose.props));
                 if c.as_ref().is_none_or(|c| c.0 != key) {
-                    *c = ImageSurface::create(Format::ARgb32, (2.0 * half * z).ceil() as i32, (2.0 * half * z).ceil() as i32).ok().map(|s| { if let Ok(q) = Context::new(&s) { q.scale(z, z); q.translate(half, half); cat::coat(&q, t, &pose); } (key, s) });
+                    let n = (2.0 * half * z).ceil() as i32 + 1;
+                    *c = ImageSurface::create(Format::ARgb32, n, n).ok().map(|s| { if let Ok(q) = Context::new(&s) { q.translate(mid[0], mid[1]); q.scale(z, z); cat::coat(&q, t, &pose); } (key, s) });
                 }
-                if let Some((_, s)) = &*c { let _ = cr.save(); cr.translate(-half, -half); cr.scale(1.0 / z, 1.0 / z); if cr.set_source_surface(s, 0.0, 0.0).is_ok() { let _ = cr.paint(); } let _ = cr.restore(); }
+                if let Some((_, s)) = &*c { let _ = cr.save(); cr.scale(1.0 / z, 1.0 / z); if cr.set_source_surface(s, -mid[0], -mid[1]).is_ok() { let _ = cr.paint(); } let _ = cr.restore(); }
             } else { cat::coat(cr, t, &pose); }
             cat::eyes(cr, &pose);
             let _ = cr.restore();
@@ -636,13 +649,18 @@ impl Mon {
             if k > 0.2 { e.labels.borrow_mut().put(cr, &t.font, &l, (cx + kind.text(side), (cy + s(TY)).round()), ((if l.chars().count() > 5 { 13.0 } else { 15.0 }) * k * 8.0).round() / 8.0, 1.0, self.scale, cat::fur(t, kind).1); }
             return;
         }
-        cr.new_path();
-        cr.arc(cx, cy, s(R) + 0.5, 0.0, 2.0 * PI);
-        ink(cr, t.solid);
-        let _ = cr.fill_preserve();
-        ink(cr, mix(t.solid, t.line, 0.6));
-        cr.set_line_width(1.0);
-        let _ = cr.stroke();
+        let _ = cr.save();
+        cr.translate(cx, cy);
+        shade(cr, shine, self.tail(), |cr| {
+            cr.new_path();
+            cr.arc(0.0, 0.0, s(R) + 0.5, 0.0, 2.0 * PI);
+            ink(cr, t.solid);
+            let _ = cr.fill_preserve();
+            ink(cr, mix(t.solid, t.line, 0.6));
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+        });
+        let _ = cr.restore();
         ink(cr, if self.red(e) { t.alert } else { t.accent });
         let b = s(B).clamp(0.12, 1.2);
         for (x, y, w, h) in [(AX, AY, AW, AH), (BX, BY, BW, BH)] { let (w, h) = (s(w).max(0.0), (s(h) * b).max(0.0)); round(cr, cx + s(x) - w / 2.0, cy + s(y) - h / 2.0, w, h, [20.0; 4]); let _ = cr.fill(); }
@@ -698,24 +716,43 @@ impl Mon {
                 }
             }
         }
-        // Status: the narrow arc.
+        // Status: the narrow arc. Its background is the battery, filled from the side of the Wi-Fi.
         let p = s(P1);
         band(82.0, INNER[0].1, INNER[3].1, 44.0, p);
-        if p > 0.1 {
+        let mut row = |full: bool| if p > 0.1 {
             let k = g * p.min(1.1);
             for (i, (n, d)) in INNER.iter().enumerate() {
                 let (x, y) = self.spot(*d, 82.0 * g * p, p);
                 let (net, a) = (&e.st["network"], &e.st["audio"]);
                 let up = match *n { "wifi" => net["wifi"] == true, "bt" => e.st["bluetooth"]["on"] == true, _ => false };
-                if up || self.hover == Hover::Ring(i) { cr.new_path(); cr.arc(x, y, 18.0 * k, 0.0, 2.0 * PI); ink(cr, if up { if self.hover == Hover::Ring(i) { mix(t.ink, t.raised, 0.15) } else { t.ink } } else { t.hover }); let _ = cr.fill(); }
-                if matches!((*n, self.mode), ("wifi", Net) | ("bt", Blue) | ("bell", Msg)) || self.keyed && self.hover == Hover::Ring(i) { cr.new_path(); cr.arc(x, y, 19.0 * k, 0.0, 2.0 * PI); ink(cr, t.accent); cr.set_line_width(2.5 * k); let _ = cr.stroke(); }
-                let c = if up { t.solid } else { t.ink };
+                // What is chosen looks the same on the full and on the empty part.
+                let over = self.hover == Hover::Ring(i);
+                if up || over { cr.new_path(); cr.arc(x, y, 18.0 * k, 0.0, 2.0 * PI); ink(cr, if up { if over { mix(t.ink, t.raised, 0.15) } else { t.ink } } else { t.hover }); let _ = cr.fill(); }
+                if matches!((*n, self.mode), ("wifi", Net) | ("bt", Blue) | ("bell", Msg)) || self.keyed && over { cr.new_path(); cr.arc(x, y, 19.0 * k, 0.0, 2.0 * PI); ink(cr, if up && full { t.solid } else { t.accent }); cr.set_line_width(2.5 * k); let _ = cr.stroke(); }
+                let c = if up || full && !over { t.solid } else { t.ink };
                 match *n {
                     "vol" => { glyph(cr, if a["muted"] == true || e.vol == 0 { "mute" } else { "sound" }, x, y - 6.5 * k, 16.0 * k, c); labels.put(cr, &t.font, &e.vol.to_string(), if k == 1.0 { (x.round(), (y + 8.0).round()) } else { (x, y + 8.0 * k) }, 13.0, k, self.scale, c); }
-                    "bell" => { glyph(cr, "bell", x, y, 18.0 * k, c); if e.st["notifications"]["list"].as_array().is_some_and(|l| !l.is_empty()) { cr.new_path(); cr.arc(x + 12.0 * k, y - 12.0 * k, 4.5 * k, 0.0, 2.0 * PI); ink(cr, t.accent); let _ = cr.fill(); } }
+                    "bell" => { glyph(cr, "bell", x, y, 18.0 * k, c); if e.st["notifications"]["list"].as_array().is_some_and(|l| !l.is_empty()) { cr.new_path(); cr.arc(x + 12.0 * k, y - 12.0 * k, 4.5 * k, 0.0, 2.0 * PI); ink(cr, if full && !over { t.solid } else { t.accent }); let _ = cr.fill(); } }
                     n => glyph(cr, n, x, y, 18.0 * k, c),
                 }
             }
+        };
+        row(false);
+        if let Some(n) = e.load["battery"]["level"].as_f64().filter(|_| p > 0.01) {
+            // The round ends belong to it, so that full means all of it.
+            let (cap, c) = ((22.0f64 / 82.0).asin() / DEG, charge(t, n));
+            let (from, all) = (INNER[0].1 - cap, INNER[3].1 - INNER[0].1 + 2.0 * cap);
+            let at = |d: f64| self.mid + self.dir * d * DEG * p.min(1.0);
+            let part = |more: f64| { let (a, b) = (at(from), at(from + all * n / 100.0 + more)); cr.new_path(); cr.move_to(cx, cy); cr.arc(cx, cy, 82.0 * g * p + 40.0, a.min(b), a.max(b)); cr.close_path(); cr.clip(); };
+            let _ = cr.save();
+            part(0.0);
+            self.arc(cr, 82.0 * g * p, INNER[0].1, INNER[3].1, p, (44.0 * g - 2.0) * p, c);
+            let _ = cr.restore();
+            let _ = cr.save();
+            // What stands on it is drawn again in dark, so that it can be read on both parts. One pixel further and with a hard end, or a line would show through.
+            cr.set_antialias(cairo::Antialias::None); part(1.0); cr.set_antialias(cairo::Antialias::Default);
+            row(true);
+            let _ = cr.restore();
         }
         // The volume, or the place in a track.
         let p = s(P3);

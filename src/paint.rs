@@ -8,11 +8,11 @@ use std::f64::consts::PI;
 pub type Rgb = (f64, f64, f64);
 pub type Act = (String, Value);
 #[derive(Clone, Default)]
-pub struct Theme { pub solid: Rgb, pub raised: Rgb, pub hover: Rgb, pub line: Rgb, pub ink: Rgb, pub mute: Rgb, pub accent: Rgb, pub on_accent: Rgb, pub alert: Rgb, pub mine: Rgb, pub font: String, pub age: u32 }
+pub struct Theme { pub solid: Rgb, pub raised: Rgb, pub hover: Rgb, pub line: Rgb, pub ink: Rgb, pub mute: Rgb, pub accent: Rgb, pub on_accent: Rgb, pub alert: Rgb, pub good: Rgb, pub mine: Rgb, pub font: String, pub age: u32 }
 impl Theme {
     pub fn read(c: &Value, age: u32) -> Self {
         let g = |k: &str| color(c["colors"][k].as_str().unwrap_or("")).unwrap_or((1.0, 0.0, 1.0));
-        Theme { solid: g("solid"), raised: g("raised"), hover: g("hover"), line: g("line"), ink: g("ink"), mute: g("mute"), accent: g("accent"), on_accent: g("on_accent"), alert: g("alert"), mine: g("mine"), font: c["font"].as_str().unwrap_or("sans").into(), age }
+        Theme { solid: g("solid"), raised: g("raised"), hover: g("hover"), line: g("line"), ink: g("ink"), mute: g("mute"), accent: g("accent"), on_accent: g("on_accent"), alert: g("alert"), good: g("good"), mine: g("mine"), font: c["font"].as_str().unwrap_or("sans").into(), age }
     }
 }
 pub fn ink(cr: &Context, c: Rgb) { cr.set_source_rgb(c.0, c.1, c.2) }
@@ -102,6 +102,24 @@ fn icon_or(cr: &Context, ic: &mut Icons, name: &str, or: &str, cx: f64, cy: f64,
     cr.translate(cx - size / 2.0, cy - size / 2.0);
     cr.scale(k, k);
     if cr.set_source_surface(s, 0.0, 0.0).is_ok() { let _ = cr.paint(); }
+    let _ = cr.restore();
+}
+/// The colour of a battery: green above a half, then amber, and red near the end.
+pub fn charge(t: &Theme, level: f64) -> Rgb { if level >= 50.0 { t.good } else if level > 32.0 { mix(t.accent, t.good, (level - 32.0) / 18.0) } else { mix(t.alert, t.accent, ((level - 15.0) / 17.0).max(0.0)) } }
+/// Draws a shape with a coloured edge inside its lower side, like the shade in a comic. `side` is the way the shape faces, and the colour is on the other.
+pub fn shade(cr: &Context, c: Option<Rgb>, side: f64, body: impl Fn(&Context)) {
+    let Some(c) = c else { return body(cr) };
+    let _ = cr.save();
+    cr.rectangle(-52.0, -52.0, 104.0, 104.0); cr.clip();
+    cr.push_group(); body(cr);
+    if let Ok(g) = cr.pop_group() {
+        let _ = cr.set_source(&g); let _ = cr.paint();
+        // What is left of the shape when the same shape, moved up a little, is taken away from it.
+        cr.push_group();
+        ink(cr, c); let _ = cr.mask(&g);
+        cr.set_operator(cairo::Operator::DestOut); cr.translate(2.5 * side, -4.0); let _ = cr.mask(&g);
+        if cr.pop_group_to_source().is_ok() { let _ = cr.paint(); }
+    }
     let _ = cr.restore();
 }
 pub fn round(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: [f64; 4]) {

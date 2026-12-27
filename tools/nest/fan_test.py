@@ -34,7 +34,8 @@ key('Tab');time.sleep(.2);closed()
 def reach(k,steps):
     sh(S+' call dot.toggle');wait(fan);time.sleep(.5);key(*steps);time.sleep(.15);key(k);time.sleep(.5)
 reach('Return',['Tab']);shot('o8');key('BackSpace');time.sleep(.5);shot('o9');ok('Backspace goes back, and stays open',fan());closed()
-w=get('desktop.monitors.0.active');reach('Return',['ISO_Left_Tab']*4+['ISO_Left_Tab']*3);time.sleep(.3);w2=get('desktop.monitors.0.active');ok('a workspace by keyboard',w2!=w and w2 is not True,(w,w2));closed();sh(S+f' call workspace.go --number {w}');time.sleep(1.4)
+act=lambda:[m['active'] for m in get('desktop.monitors') if m['focused']][0]
+sh(S+' call workspace.go --number 1');time.sleep(1.4);w=act();reach('Return',['ISO_Left_Tab']*4+['ISO_Left_Tab']*3);time.sleep(.3);w2=act();ok('a workspace by keyboard',w==1 and w2==8,(w,w2));closed();sh(S+' call workspace.go --number 1');disp('hl.dsp.focus({ monitor = "T1" })');time.sleep(1.4)
 # right click by keyboard: Bluetooth is the third ring from the end
 sh(S+' call dot.toggle');wait(fan);time.sleep(.5);key(*['ISO_Left_Tab']*3);time.sleep(.2);shot('p1');subprocess.run(['wtype','-M','shift','-k','Return','-m','shift']);ok('Shift and Enter do a right click',wait(lambda:get('bluetooth.on') is False or 'false' in sh(S+' get bluetooth.on')),get('bluetooth'));closed();sh(S+' call bluetooth.set_power --on true')
 # the dot itself

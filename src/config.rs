@@ -19,7 +19,7 @@ pub fn defaults() -> Value {
         "terminal": "kitty",
         "search": "https://duckduckgo.com/?q=",
         "colors": { "solid": "#1b1b1b", "raised": "#2c2926", "hover": "#45403b", "line": "#5c554d", "ink": "#f3e3cf",
-                    "mute": "#b5a797", "accent": "#fac446", "on_accent": "#1b1b1b", "alert": "#ff8f70", "mine": "#5a3a2e" }
+                    "mute": "#b5a797", "accent": "#fac446", "on_accent": "#1b1b1b", "alert": "#ff8f70", "good": "#7fcf6b", "mine": "#5a3a2e" }
     })
 }
 

@@ -25,7 +25,13 @@ Also in there: workspaces, volume, battery, clipboard history, tray icons, scree
 
 ![Seven faces: eyes, a light cat, a black cat, a curled-up cat, a soft plum-coloured cat on its side, a big clock and clock hands](docs/pictures/faces.png)
 
-Type `avatar` at the dot, or run `sui call dot.set_face --name soft_cat`. The cats blink, swing their tails, and are happy when you point at them. When the battery runs low, the eyes turn red. The last face is a clock without numbers: the big dot is the hour, the small one the minute.
+Type `avatar` at the dot, or run `sui call dot.set_face --name soft_cat`. The cats blink, swing their tails, and are happy when you point at them. The last face is a clock without numbers: the big dot is the hour, the small one the minute.
+
+### It shows what is going on
+
+![A soft cat holding a microphone with its tail, wearing a camera, wearing headphones, and with a green edge for the battery, and a light cat with both a microphone and a camera](docs/pictures/reactions.png)
+
+The cats pick up a **microphone** when a program listens, put on a **camera** when one watches, and wear **headphones** while music plays. `sui get microphone` and `sui get camera` tell which programs they are. With every face, a coloured edge shows the **battery** while no charger is connected. It goes from green to red as it empties, and at 15% the eyes turn red as well. In the fan, the row with the Wi-Fi fills up like a battery.
 
 ## Small on purpose
 
@@ -34,7 +40,7 @@ Type `avatar` at the dot, or run `sui call dot.set_face --name soft_cat`. The ca
 | Memory | **about 45 MB**, every loaded library counted in full, plus swap |
 | GPU memory | **none.** It draws in software and loads no GPU driver |
 | CPU while idle | 0.2% of one core awake, up to 0.4% with a cat that swings its tail, nothing measurable asleep |
-| Code | under 5,000 lines of Rust, no UI toolkit |
+| Code | about 5,000 lines of Rust, no UI toolkit |
 
 Measured on two monitors with Hyprland 0.56 and 0.57. The 24-hour run is still to come.
 
@@ -108,7 +114,7 @@ One file, `~/.config/sui/config.json`. It is checked before it is used, and chan
 This is version 0.1, young and made for daily use by one person so far. Expect rough edges.
 
 - **It needs Hyprland.** Other compositors are a goal, not a fact.
-- **Not tried on real hardware yet:** joining a new Wi-Fi network, pairing a Bluetooth device, and waking from suspend. They are tested against stand-ins only.
+- **Not tried on real hardware yet:** joining a new Wi-Fi network, pairing a Bluetooth device, waking from suspend, a camera in use, and pulling the charger. They are tested against stand-ins only.
 - **Not built:** screen brightness, a settings panel, weather.
 
 How it works and why: [the design](docs/design.md). How to test it in a hidden desktop: [`tools/nest`](docs/handoff.md#testing-the-dot).

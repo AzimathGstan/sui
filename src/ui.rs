@@ -11,10 +11,10 @@ use wayland_protocols_wlr::{layer_shell::v1::client::{zwlr_layer_shell_v1::ZwlrL
 use xkbcommon::xkb;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum T { Blink, Open, Look, Think, Unroll, Land, Bye, Flash, Peek, Meters, Lists, Count, Repeat, Watch, Again, Save }
+pub enum T { Blink, Open, Look, Think, Unroll, Land, Bye, Flash, Peek, Meters, Lists, Count, Repeat, Watch, Power, Again, Save }
 
 /// A search for a clear place: tiny captures, one at a time, so that no frame is held up.
-pub struct Scan { todo: Vec<(f64, f64)>, got: Vec<((f64, f64), f64)>, all: bool, buf: Option<Buf>, now: (f64, f64) }
+pub struct Scan { todo: Vec<(f64, f64)>, got: Vec<((f64, f64), f64)>, tried: usize, buf: Option<Buf>, now: (f64, f64) }
 
 /// Everything the dots share.
 pub struct Env {
@@ -26,6 +26,14 @@ impl Env {
     pub fn cat(&self) -> bool { crate::cat::Kind::of(self.face()).is_some() }
     /// The battery is nearly empty and nothing is charging it. The eyes show it.
     pub fn low(&self) -> bool { self.load["battery"]["low"] == true }
+    /// What a cat reacts to: a program listens, a program watches, music plays. There is room for one thing on its head, and the camera matters more.
+    pub fn props(&self) -> [bool; 3] {
+        let used = |k: &str| self.cat() && self.st[k].as_array().is_some_and(|l| !l.is_empty());
+        let camera = used("camera");
+        [used("microphone"), camera, !camera && self.cat() && self.st["media"]["playing"] == true]
+    }
+    /// How full the battery is while nothing charges it.
+    pub fn drain(&self) -> Option<i64> { let b = &self.load["battery"]; if b["plugged"] == false { b["level"].as_i64() } else { None } }
     pub fn face(&self) -> &str { self.st["config"]["face"].as_str().unwrap_or("eyes") }
     pub fn asks(&self) -> &[Value] { self.st["asks"].as_array().map_or(&[], |a| a) }
     /// The chosen player, or the first one.
@@ -72,7 +80,9 @@ pub struct Ui {
 }
 
 fn way(k: xkb::Keysym) -> (f64, f64) { match k { xkb::Keysym::Left => (-1.0, 0.0), xkb::Keysym::Right => (1.0, 0.0), xkb::Keysym::Up => (0.0, -1.0), _ => (0.0, 1.0) } }
-const SPOTS: [(f64, f64); 14] = [(0., 0.), (0.25, 0.), (0.5, 0.), (0.75, 0.), (1., 0.), (0., 1.), (0.25, 1.), (0.5, 1.), (0.75, 1.), (1., 1.), (0., 0.35), (0., 0.65), (1., 0.35), (1., 0.65)];
+/// Where the dot goes when it is in the way, always at an edge. The right one is searched first, the rest only when nothing is clear there.
+const SPOTS: [&[(f64, f64)]; 2] = [&[(1., 0.), (1., 0.17), (1., 0.33), (1., 0.5), (1., 0.67), (1., 0.83), (1., 1.)],
+    &[(0., 0.), (0.25, 0.), (0.5, 0.), (0.75, 0.), (0., 1.), (0.25, 1.), (0.5, 1.), (0.75, 1.), (0., 0.35), (0., 0.65)]];
 
 impl Ui {
     fn mon(&mut self, id: u32) -> Option<usize> { self.mons.iter().position(|m| m.id == id) }
@@ -220,6 +230,7 @@ impl Ui {
 
     // What the daemon says
     fn changed(&mut self, key: &str, v: Value) {
+        let held = self.e.props();
         let old = self.e.st.insert(key.into(), v).unwrap_or(Value::Null);
         if key == "config" {
             let c = &self.e.st["config"];
@@ -231,6 +242,7 @@ impl Ui {
             for i in 0..self.mons.len() { self.wallpaper(i); self.redo(i); }
             return;
         }
+        if self.e.props() != held { for m in &mut self.mons { m.aim(&self.e, 0.0); m.wag(&self.e); m.dirty = true; } }
         match key {
             "desktop" => self.desktop(),
             "audio" => {
@@ -399,6 +411,9 @@ impl Ui {
         let (m, e) = (&mut self.mons[i], &self.e);
         m.drag = false;
         m.reach(e, false);
+        m.home = m.settle(m.home);
+        m.at = m.home;
+        m.aim(e, 14.0);
         self.homes[&m.name] = json!([m.home.0, m.home.1]);
         e.later(m.id, 400, T::Save);
         e.later(m.id, 1500, T::Think);
@@ -532,7 +547,7 @@ impl Ui {
         if self.capture.is_none() || e.st["config"]["dodge"] != true || m.scan.is_some() || m.open || m.peek || m.roll || m.full || m.drag || m.over || e.asleep || m.dot.is_none() || m.waiting || m.s[X].c != m.s[X].t { return; }
         let mut todo = vec![m.at];
         if m.at != m.home { todo.push(m.home); }
-        m.scan = Some(Scan { todo, got: vec![], all: false, buf: None, now: (0.0, 0.0) });
+        m.scan = Some(Scan { todo, got: vec![], tried: 0, buf: None, now: (0.0, 0.0) });
         self.look(i);
     }
     fn look(&mut self, i: usize) {
@@ -548,15 +563,17 @@ impl Ui {
         let (now, home) = (at(m.at), at(m.home));
         let to = if m.at != m.home && home < 0.6 { Some(m.home) }
             else if now < 1.5 || m.moved.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) { None }
-            else if !s.all {
-                s.all = true;
-                let far = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0) * m.w).hypot((a.1 - b.1) * m.h);
-                s.todo = SPOTS.into_iter().filter(|p| far(*p, m.at) > 74.0 && *p != m.home).collect();
-                return self.look(i);
-            } else {
+            else {
                 // Close to home is a little better than far away.
                 let cost = |g: &((f64, f64), f64)| g.1 + 0.8 * (g.0 .0 - m.home.0).hypot(g.0 .1 - m.home.1);
-                s.got.iter().min_by(|a, b| cost(a).total_cmp(&cost(b))).filter(|b| b.0 != m.at && now - b.1 > 1.5 && b.1 < now * 0.5).map(|b| b.0)
+                let best = s.got.iter().min_by(|a, b| cost(a).total_cmp(&cost(b))).filter(|b| b.0 != m.at && now - b.1 > 1.5 && b.1 < now * 0.5).map(|b| b.0);
+                if best.is_none() && s.tried < SPOTS.len() {
+                    let far = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0) * m.w).hypot((a.1 - b.1) * m.h);
+                    s.todo = SPOTS[s.tried].iter().copied().filter(|p| far(*p, m.at) > 74.0 && *p != m.home).collect();
+                    s.tried += 1;
+                    return self.look(i);
+                }
+                best
             };
         if std::env::var_os("SUI_DEBUG").is_some() { eprintln!("look {}: here {now:.1} home {home:.1} of {} -> {to:?}", m.name, s.got.len()); }
         m.scan = None;
@@ -583,12 +600,13 @@ impl Ui {
             if up { e.later(m.id, 1500, T::Blink); e.later(m.id, 700, T::Think); e.later(m.id, 3000, T::Watch); } else { for t in [T::Blink, T::Think, T::Watch] { e.cancel(m.id, t); } }
         }
     }
-    /// The dot looks at the battery once a minute, and tells how full it is when it starts to run low.
+    /// The dot looks at the battery once a minute and when a charger comes or goes, and tells how full it is when it starts to run low.
     fn power(&mut self) {
-        let was = self.e.low();
+        let (was, had) = (self.e.low(), self.e.drain());
         if !self.e.load.is_object() { return; }
         self.e.load["battery"] = json!(crate::daemon::battery());
         let now = self.e.low();
+        if had != self.e.drain() { for i in 0..self.mons.len() { if self.mons[i].open && self.mons[i].mode == Mode::Fan { self.redo(i) } self.mons[i].dirty = true; } }
         if was == now { return; }
         for m in &mut self.mons {
             if now && !m.open { m.flash = format!("{}%", self.e.load["battery"]["level"]); self.e.later(m.id, 6000, T::Flash); }
@@ -614,6 +632,7 @@ impl Ui {
             T::Look => { m.look = (0.0, 0.0); m.aim(e, 14.0); self.blink(i) }
             T::Think => self.think(i),
             T::Watch => { e.later(id, 3000, T::Watch); if e.low() { self.power(); } self.think(i) }
+            T::Power => self.power(),
             T::Land => if m.roll { m.look_turn(true); m.aim(e, 18.0) },
             T::Unroll => { m.roll = false; m.look = (0.0, 0.0); m.aim(e, 24.0); e.later(id, 700, T::Think); self.blink(i) }
             T::Bye => if m.open && m.q.is_empty() { self.close(i) },
@@ -769,7 +788,7 @@ impl Ui {
         let (m, e) = (&mut self.mons[i], &self.e);
         if m.w < 100.0 || m.h < 100.0 || m.name.is_empty() { return; }
         let h = &self.homes[&m.name];
-        if let (Some(x), Some(y)) = (h[0].as_f64(), h[1].as_f64()) { m.home = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)); m.at = m.home; }
+        if let (Some(x), Some(y)) = (h[0].as_f64(), h[1].as_f64()) { m.home = m.settle((x.clamp(0.0, 1.0), y.clamp(0.0, 1.0))); m.at = m.home; }
         m.fan = None; m.catch = None; m.waiting = false; m.scan = None; m.open = false; m.peek = false; m.roll = false; m.pieces.clear();
         m.aim(e, 18.0);
         for s in &mut m.s { s.c = s.t; s.v = 0.0; }
@@ -852,8 +871,8 @@ impl Dispatch<cap::ZwlrScreencopyFrameV1, u32> for Ui {
             cap::Event::Ready { .. } => {
                 f.destroy();
                 // Around the dot itself only the ring counts: the picture shows the dot, not what it covers.
-                let (own, cat) = (c.now == at, crate::cat::Kind::of(e.face()));
-                let skip = |x: f64, y: f64| own && (x.hypot(y) < 29.0 * k || cat.is_some_and(|c| crate::cat::covers(x / k, y / k, side, c)));
+                let (own, cat, on) = (c.now == at, crate::cat::Kind::of(e.face()), e.props());
+                let skip = |x: f64, y: f64| own && (x.hypot(y) < 29.0 * k || cat.is_some_and(|c| crate::cat::covers(x / k, y / k, side, c, on)));
                 if let Some(b) = &c.buf { if b.stride >= b.w * 4 { let n = busy(b.bytes(), b.w as usize, b.h as usize, b.stride as usize, skip); c.got.push((c.now, n)); } }
                 s.look(i);
             }
@@ -1034,6 +1053,32 @@ fn next_minute(fd: &OwnedFd) {
     }
 }
 
+/// Has something to read when a charger or a battery changes. Without it, the next full minute still finds out.
+fn power_events() -> Option<OwnedFd> {
+    unsafe {
+        // The kernel says nothing about a pretend battery. A test writes a file with this name instead.
+        if let Some(d) = std::env::var_os("SUI_POWER") {
+            let (fd, d) = (libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC), std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(&*d)).ok()?);
+            return (libc::inotify_add_watch(fd, d.as_ptr(), libc::IN_CLOSE_WRITE) >= 0).then(|| OwnedFd::from_raw_fd(fd));
+        }
+        let fd = libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, libc::NETLINK_KOBJECT_UEVENT);
+        if fd < 0 { return None; }
+        let fd = OwnedFd::from_raw_fd(fd);
+        let mut a: libc::sockaddr_nl = std::mem::zeroed();
+        (a.nl_family, a.nl_groups) = (libc::AF_NETLINK as u16, 1);
+        (libc::bind(fd.as_raw_fd(), (&raw const a).cast(), std::mem::size_of_val(&a) as u32) == 0).then_some(fd)
+    }
+}
+/// Reads everything there, and tells whether any of it is about power.
+fn about_power(fd: &OwnedFd) -> bool {
+    let (mut b, mut hit) = ([0u8; 8192], false);
+    loop {
+        let n = unsafe { libc::read(fd.as_raw_fd(), b.as_mut_ptr().cast(), b.len()) };
+        if n <= 0 { return hit; }
+        hit |= b[..n as usize].windows(12).any(|w| w == b"power_supply");
+    }
+}
+
 pub fn run() -> Res<()> {
     let mut sock = UnixStream::connect(socket_path()).map_err(|_| "sui is not running. Start it with: sui daemon")?;
     sock.write_all(b"{\"op\":\"subscribe\"}\n")?;
@@ -1047,7 +1092,7 @@ pub fn run() -> Res<()> {
     let ime = bind!(1).ok().map(|m: ZwpTextInputManagerV3| m.get_text_input(&seat, &qh, ()));
     let config = crate::config::defaults();
     let old = Instant::now() - Duration::from_secs(1);
-    let e = Env { g, theme: Theme::read(&config, 1), icons: RefCell::new(Icons::new(wake.clone())), labels: Default::default(), st: Map::from_iter(["asks", "tray", "audio", "media", "network", "bluetooth", "notifications", "theme", "desktop", "unlock"].map(|k| (k.to_string(), Value::Null)).into_iter().chain([("config".to_string(), config)])),
+    let e = Env { g, theme: Theme::read(&config, 1), icons: RefCell::new(Icons::new(wake.clone())), labels: Default::default(), st: Map::from_iter(["asks", "tray", "audio", "media", "network", "bluetooth", "notifications", "theme", "desktop", "unlock", "microphone", "camera"].map(|k| (k.to_string(), Value::Null)).into_iter().chain([("config".to_string(), config)])),
         apps: vec![], apps_at: None, asleep: false, vol: 0, load: Value::Null, cpu: (0, 0), unread: HashSet::new(), timers: RefCell::new(vec![]), n: Cell::new(0), sock: sock.try_clone()?, calls: Cell::new(0), menu: None, nets: Value::Null, blues: Value::Null, clips: Value::Null, tunes: Value::Null, tuned: old, copying: None, asked: None, looks: 0, busy: None, trouble: None, vol_busy: None, vol_next: None, vol_mine: old };
     let homes = std::fs::read_to_string(state_dir().join("dot.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object).unwrap_or(json!({}));
     let mut ui = Ui { e, mons: vec![], xdg: bind!(3)?, capture: bind!(3).ok(), ptr: Pointer::default(), keys: Keys { ctx: xkb::Context::new(xkb::CONTEXT_NO_FLAGS), state: None, rate: (0, 0), held: None, focus: false }, shape: None, shapes: bind!(1).ok(), rels: bind!(1).ok(),
@@ -1058,6 +1103,7 @@ pub fn run() -> Res<()> {
     sock.set_nonblocking(true)?;
     let tick = minute_timer().ok_or("no timer")?;
     next_minute(&tick);
+    let plug = power_events();
     let (mut buf, mut stats) = (Vec::new(), Instant::now());
     let debug = std::env::var_os("SUI_DEBUG").is_some();
     loop {
@@ -1065,7 +1111,7 @@ pub fn run() -> Res<()> {
         let wait = ui.turn();
         queue.flush()?;
         let Some(guard) = queue.prepare_read() else { continue };
-        let r = poll(&[guard.connection_fd().as_raw_fd(), sock.as_raw_fd(), wake.fd(), tick.as_raw_fd()], wait);
+        let r = poll(&[guard.connection_fd().as_raw_fd(), sock.as_raw_fd(), wake.fd(), tick.as_raw_fd(), plug.as_ref().map_or(-1, |p| p.as_raw_fd())], wait);
         if r[0] { if let Err(wayland_client::backend::WaylandError::Io(e)) = guard.read() { if e.kind() != std::io::ErrorKind::WouldBlock { return Err(e.into()); } } } else { drop(guard); }
         if r[1] {
             let mut b = [0u8; 8192];
@@ -1075,6 +1121,8 @@ pub fn run() -> Res<()> {
         }
         if r[2] { wake.drain(); }
         if r[3] { next_minute(&tick); ui.minute(); }
+        // The battery notices a moment after the charger does, so it is read twice.
+        if r[4] && plug.as_ref().is_some_and(about_power) { ui.power(); if let Some(m) = ui.mons.first() { ui.e.later(m.id, 2000, T::Power); } }
         if debug && stats.elapsed() > Duration::from_secs(1) { stats = Instant::now(); for m in &mut ui.mons { if m.frames > 0 { eprintln!("draw {}: {} frames, {:.2} ms each", m.name, m.frames, m.cost / m.frames as f64); } (m.frames, m.cost) = (0, 0.0); } }
     }
 }
