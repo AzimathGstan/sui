@@ -18,14 +18,13 @@ The exact battery percentage is no longer in the fan, only in `sui get system.ba
 
 Don't do these unasked.
 
-1. **The address in the commits.** Before the repo goes public, all commits could carry GitHub's no-reply address instead. It was offered on 2026-12-26. It rewrites the history, so it needs a force-push and a fresh clone on the other computer.
-2. **Super+V** for the clipboard (`sui call dot.open --what clipboard`). It was offered together with Super, and the user chose only Super.
+1. **Super+V** for the clipboard (`sui call dot.open --what clipboard`). It was offered together with Super, and the user chose only Super.
 
 Not asked yet, worth raising when `ii` is really replaced:
 
-3. Should sui start at login?
-4. Should sui's config name the current wallpaper? `ii` draws it today.
-5. Should the last 20 messages of `ii` be loaded once? They are in `~/.cache/quickshell/notifications/notifications.json`.
+2. Should sui start at login?
+3. Should sui's config name the current wallpaper? `ii` draws it today.
+4. Should the last 20 messages of `ii` be loaded once? They are in `~/.cache/quickshell/notifications/notifications.json`.
 
 ## Super opens the dot
 
@@ -71,6 +70,7 @@ The unbind removes only the `ii` search. The bindings `ii` uses to show workspac
 
 ## On the new computer
 
+- **Clone the repo again if the copy is older than 2026-12-28.** The commits were rewritten that day, so that all carry the same e-mail address, and an older copy no longer fits. Save unpushed work first. Then check that `git config user.email` gives the address in `git log`: the user wants that one everywhere.
 - Only the repo moved. sui's settings (`~/.config/sui`), the dot's position and the log (`~/.local/state/sui`) stayed on the old computer, and so did the Hyprland and `ii` configs. Check what this computer has before assuming anything about them.
 - To build: Rust, and the libraries `cairo`, `pango`, `wayland`, `libxkbcommon`, `libpulse`, `dbus`. When running, sui also uses `cliphist`, `wl-clipboard`, `imagemagick`, `grim` and `slurp`.
 - The clipboard fan is empty unless something records: `wl-paste --watch cliphist store`.
