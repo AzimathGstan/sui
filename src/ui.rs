@@ -3,7 +3,7 @@ use crate::{apps, dot::{Hover, Mode, Mon, B, BOX, EDGE, X, Y}, icons::Icons, pai
 use serde_json::{json, Map, Value};
 use std::{cell::{Cell, RefCell}, collections::HashSet, io::{Read, Write}, os::{fd::{AsRawFd, FromRawFd, OwnedFd}, unix::net::UnixStream}, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant, SystemTime}};
 use wayland_client::{delegate_noop, globals::{registry_queue_init, GlobalListContents}, protocol::{wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface}, Connection, Dispatch, Proxy, QueueHandle, WEnum};
-use wayland_protocols::{ext::idle_notify::v1::client::{ext_idle_notification_v1 as idle, ext_idle_notifier_v1::ExtIdleNotifierV1},
+use wayland_protocols::{ext::{idle_notify::v1::client::{ext_idle_notification_v1 as idle, ext_idle_notifier_v1::ExtIdleNotifierV1}, session_lock::v1::client::{ext_session_lock_manager_v1::ExtSessionLockManagerV1, ext_session_lock_surface_v1 as sl, ext_session_lock_v1 as lock}},
     wp::{cursor_shape::v1::client::{wp_cursor_shape_device_v1::{Shape as Cursor, WpCursorShapeDeviceV1}, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1}, fractional_scale::v1::client::{wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1 as frac},
         relative_pointer::zv1::client::{zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1, zwp_relative_pointer_v1 as rel}, text_input::zv3::client::{zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3 as ime}, viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter}},
     xdg::xdg_output::zv1::client::{zxdg_output_manager_v1::ZxdgOutputManagerV1, zxdg_output_v1 as xo}};
@@ -11,7 +11,7 @@ use wayland_protocols_wlr::{layer_shell::v1::client::{zwlr_layer_shell_v1::ZwlrL
 use xkbcommon::xkb;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum T { Blink, Open, Look, Think, Unroll, Land, Bye, Flash, Peek, Meters, Lists, Count, Repeat, Watch, Power, Again, Save, Sit }
+pub enum T { Blink, Open, Look, Think, Unroll, Land, Bye, Flash, Peek, Meters, Lists, Count, Repeat, Watch, Power, Again, Save, Sit, Shut, Free }
 
 /// A search for a clear place: tiny captures, one at a time, so that no frame is held up.
 pub struct Scan { todo: Vec<(f64, f64)>, got: Vec<((f64, f64), f64)>, tried: usize, buf: Option<Buf>, now: (f64, f64) }
@@ -19,7 +19,8 @@ pub struct Scan { todo: Vec<(f64, f64)>, got: Vec<((f64, f64), f64)>, tried: usi
 pub struct Sound { pub id: String, pub name: String, pub icon: String, pub level: i64, pub muted: bool }
 /// Everything the dots share.
 pub struct Env {
-    pub g: Tools, pub st: Map<String, Value>, pub theme: Theme, pub icons: RefCell<Icons>, pub labels: RefCell<Labels>, pub apps: Vec<apps::App>, apps_at: Option<SystemTime>, pub asleep: bool, pub vol: i64, pub load: Value, cpu: (u64, u64),
+    pub g: Tools, pub st: Map<String, Value>, pub theme: Theme, pub icons: RefCell<Icons>, pub labels: RefCell<Labels>, pub apps: Vec<apps::App>, apps_at: Option<SystemTime>, pub asleep: bool, /// The screen is locked, or just about to be. Only the clock and the password card are there.
+    pub locked: bool, pub vol: i64, pub load: Value, cpu: (u64, u64),
     pub unread: HashSet<u64>, timers: RefCell<Vec<(Instant, u32, T)>>, n: Cell<u32>, sock: UnixStream, calls: Cell<u64>, menu: Option<(u64, u32)>, /// Networks and devices, only known while their fan is open.
     pub nets: Value, pub blues: Value, pub clips: Value, pub tunes: Value, tuned: Instant, copying: Option<u64>, asked: Option<(u64, Mode)>, looks: u32, busy: Option<(u64, String)>, trouble: Option<(String, String)>, vol_busy: Option<u64>, vol_next: Option<(String, i64)>, vol_app: (String, i64), vol_mine: Instant,
 }
@@ -98,6 +99,8 @@ struct Keys { ctx: xkb::Context, state: Option<xkb::State>, rate: (i32, i32), he
 pub struct Ui {
     e: Env, mons: Vec<Mon>, xdg: ZxdgOutputManagerV1, capture: Option<ZwlrScreencopyManagerV1>, ptr: Pointer, keys: Keys, shape: Option<WpCursorShapeDeviceV1>, shapes: Option<WpCursorShapeManagerV1>, rels: Option<ZwpRelativePointerManagerV1>,
     _ime: Option<ime::ZwpTextInputV3>, ime_next: (Option<String>, Option<String>, u32), notifier: Option<ExtIdleNotifierV1>, idle: Option<idle::ExtIdleNotificationV1>, seat: wl_seat::WlSeat, uid: u64, homes: Value, first: bool,
+    /// What locks the screen, the lock itself, and whether the compositor said that it holds.
+    locker: Option<ExtSessionLockManagerV1>, held: Option<lock::ExtSessionLockV1>, shut: bool, conn: Connection,
 }
 
 fn way(k: xkb::Keysym) -> (f64, f64) { match k { xkb::Keysym::Left => (-1.0, 0.0), xkb::Keysym::Right => (1.0, 0.0), xkb::Keysym::Up => (0.0, -1.0), _ => (0.0, 1.0) } }
@@ -115,6 +118,7 @@ impl Ui {
     fn rest(&mut self, i: usize) {
         let (m, e) = (&mut self.mons[i], &self.e);
         if m.open || m.peek || m.roll { return; }
+        if e.locked { (m.perch, m.sit, m.scan) = (true, true, None); return m.aim(e, 9.0); }
         if e.st["config"]["wall_clock"] == true && m.desk["empty"] == true && !m.full { if !m.sit { e.later(m.id, 600, T::Sit); } return; }
         e.cancel(m.id, T::Sit);
         if m.perch { (m.perch, m.sit, m.at) = (false, false, m.home); m.aim(e, 14.0); }
@@ -137,13 +141,13 @@ impl Ui {
         m.flash.clear();
         if mode == Mode::Msg { e.unread.clear(); }
         for t in [T::Unroll, T::Land, T::Peek, T::Bye, T::Flash] { e.cancel(m.id, t); }
-        if m.catch.is_none() { m.catch = Some(Surf::new(&e.g, Id(m.id, Part::Catch, e.serial()), &m.out, None, false)); }
+        if m.catch.is_none() && !e.locked { m.catch = Some(Surf::new(&e.g, Id(m.id, Part::Catch, e.serial()), &m.out, None, false)); }
         e.later(m.id, 2000, T::Meters);
         self.signs();
         self.redo(i);
         self.blink(i);
         // A click on any other monitor closes the fan too.
-        for j in 0..self.mons.len() { if j != i { let (m, e) = (&mut self.mons[j], &self.e); if m.catch.is_none() { m.catch = Some(Surf::new(&e.g, Id(m.id, Part::Catch, e.serial()), &m.out, None, false)); } } }
+        for j in 0..self.mons.len() { if j != i { let (m, e) = (&mut self.mons[j], &self.e); if m.catch.is_none() && !e.locked { m.catch = Some(Surf::new(&e.g, Id(m.id, Part::Catch, e.serial()), &m.out, None, false)); } } }
     }
     fn close(&mut self, i: usize) {
         let (m, e) = (&mut self.mons[i], &self.e);
@@ -159,7 +163,7 @@ impl Ui {
         for t in [T::Bye, T::Meters, T::Lists, T::Count, T::Peek, T::Flash] { e.cancel(m.id, t); }
         if was { e.icons.borrow_mut().thumbs.clear(); }
         // Let go of the keyboard at once, not when the animation ends.
-        if let Some(f) = m.fan.as_ref().filter(|_| was) { f.ls.set_keyboard_interactivity(ls::KeyboardInteractivity::None); f.region(&e.g, &[]); }
+        if let Some(f) = m.fan.as_ref().filter(|_| was) { f.quiet(); f.region(&e.g, &[]); }
         m.sit = false;
         m.area(e);
         m.aim(e, 24.0);
@@ -167,6 +171,8 @@ impl Ui {
         self.rest(i);
         if was { (self.e.clips, self.e.tunes) = (Value::Null, Value::Null); for m in &mut self.mons { m.catch = None; } }
     }
+    /// A click elsewhere. It folds everything away, but not a password card: that one is too easily lost, and only Escape or the dot refuses.
+    fn leave(&mut self) { match self.mons.iter_mut().find(|m| m.open && m.mode == Mode::Unlock) { Some(m) => m.nope(), None => self.close_all() } }
     fn close_all(&mut self) { for i in 0..self.mons.len() { self.close(i) } }
     fn mode(&mut self, i: usize, mode: Mode) {
         let m = &mut self.mons[i];
@@ -202,7 +208,7 @@ impl Ui {
     /// The seconds that are left, at the dot.
     fn count(&mut self, i: usize) {
         let (m, e) = (&mut self.mons[i], &self.e);
-        if m.mode != Mode::Unlock { return; }
+        if m.mode != Mode::Unlock || e.locked { return; }
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
         m.flash = format!("0:{:02}", e.st["unlock"]["until"].as_u64().unwrap_or(0).saturating_sub(now).min(59));
         m.aim(e, 0.0);
@@ -257,12 +263,12 @@ impl Ui {
         if m.open || e.cat() && e.rand() < if m.sit { 0.02 } else { 0.06 } { m.wag(e); }
         e.later(m.id, 95, T::Open);
     }
-    fn hop(&mut self, i: usize) { let (m, e) = (&mut self.mons[i], &self.e); if !m.full && !m.open && !m.peek { m.aim(e, 15.0); m.s[Y].v = if m.s[Y].t > 60.0 { -420.0 } else { 420.0 }; } }
+    fn hop(&mut self, i: usize) { let (m, e) = (&mut self.mons[i], &self.e); if !e.locked && !m.full && !m.open && !m.peek { m.aim(e, 15.0); m.s[Y].v = if m.s[Y].t > 60.0 { -420.0 } else { 420.0 }; } }
     /// The dot shows at most one sign. Questions come before messages.
     fn signs(&mut self) {
         let (n, approve, pick) = (self.focused(), self.e.asks().iter().any(|a| a["approval"] == true), self.e.asks().iter().any(|a| a["approval"] != true));
         for (i, m) in self.mons.iter_mut().enumerate() {
-            let s = if i != n && m.sig.is_empty() { "" } else if approve { "ask" } else if pick { "pick" } else if !self.e.unread.is_empty() { "msg" } else { "" };
+            let s = if self.e.locked { "" } else if i != n && m.sig.is_empty() { "" } else if approve { "ask" } else if pick { "pick" } else if !self.e.unread.is_empty() { "msg" } else { "" };
             if m.sig != s { m.sig = s.into(); m.aim(&self.e, 15.0); }
         }
     }
@@ -286,6 +292,7 @@ impl Ui {
         if self.e.props() != held { for m in &mut self.mons { m.aim(&self.e, 0.0); m.wag(&self.e); m.dirty = true; } }
         match key {
             "desktop" => self.desktop(),
+            "lock" => self.lock_says(&old),
             "audio" => {
                 let (a, now) = (&self.e.st["audio"], self.e.vol_mine.elapsed() > Duration::from_millis(400) && self.e.vol_busy.is_none());
                 let muted = a["muted"] == true;
@@ -302,7 +309,11 @@ impl Ui {
                 let (now, at) = (&self.e.st["unlock"], self.mons.iter().position(|m| m.open && m.mode == Mode::Unlock));
                 match at {
                     Some(i) if now.is_null() => { self.close(i); self.signs(); }
-                    Some(i) if now["id"] == old["id"] => { self.redo(i); self.count(i); }
+                    Some(i) if now["id"] == old["id"] => {
+                        let wrong = old["busy"] == true && now["busy"] != true && now["note"].as_str().is_some_and(|n| !n.is_empty());
+                        self.redo(i); self.count(i);
+                        if wrong { self.mons[i].nope(); }
+                    }
                     _ => if !now.is_null() { self.unlock() },
                 }
             }
@@ -339,7 +350,7 @@ impl Ui {
             let last = self.e.st["notifications"]["list"].as_array().and_then(|l| l.last()).cloned().unwrap_or(Value::Null);
             self.signs();
             let (m, urgent) = (&mut self.mons[i], last["urgency"] == 2);
-            if !m.open && self.e.st["config"]["popups"] == true && last["urgency"] != 0 && (!m.full || urgent) {
+            if !m.open && !self.e.locked && self.e.st["config"]["popups"] == true && last["urgency"] != 0 && (!m.full || urgent) {
                 if m.roll { m.fan = None; m.waiting = false; m.roll = false; }
                 (m.peek, m.mode) = (true, Mode::Peek);
                 if !urgent { self.e.later(m.id, 6000, T::Peek) }
@@ -352,7 +363,90 @@ impl Ui {
             else if self.mons[i].peek { if new.is_empty() && now.len() < had.len() { self.close(i) } else { self.redo(i) } }
         }
     }
+    // The lock
+    /// The daemon says: lock, that password was wrong, open, or it is over.
+    fn lock_says(&mut self, old: &Value) {
+        let now = self.e.st["lock"].clone();
+        if now.is_null() {
+            if !self.e.locked { return; }
+            (self.held, self.shut) = (None, false);
+            for m in &mut self.mons { m.lock = None; }
+            self.close_all();
+            self.e.locked = false;
+            self.sleep_timer();
+            // The screen is looked at as if for the first time, so no workspace wheel turns.
+            for m in &mut self.mons { m.desk = Value::Null; }
+            self.desktop();
+            return self.signs();
+        }
+        if !self.e.locked {
+            self.close_all();
+            self.e.locked = true;
+            self.signs();
+            for i in 0..self.mons.len() {
+                let (m, e) = (&mut self.mons[i], &self.e);
+                for t in [T::Sit, T::Land, T::Unroll, T::Flash] { e.cancel(m.id, t); }
+                (m.roll, m.full, m.drag) = (false, false, false);
+                m.look = (0.0, 0.0); m.flash.clear();
+                self.rest(i);
+            }
+            self.sleep_timer();
+            // The windows slide away first. After a crash, or before the computer sleeps, there is no time for that.
+            match self.mons.first() { Some(m) if now["quick"] != true => self.e.later(m.id, 420, T::Shut), _ => self.shut() }
+        }
+        if now["phase"] == "off" { return self.free(); }
+        if let Some(i) = self.mons.iter().position(|m| m.open) {
+            self.redo(i);
+            if old["busy"] == true && now["busy"] != true { self.mons[i].nope(); }
+        }
+    }
+    fn tell(&self, v: Value) { let _ = (&self.e.sock).write_all(format!("{v}\n").as_bytes()); }
+    fn shut(&mut self) {
+        if self.held.is_some() || !self.e.locked { return; }
+        let Some(l) = &self.locker else { return self.tell(json!({ "op": "lock_over", "failed": true })) };
+        self.held = Some(l.lock(&self.e.g.qh, ()));
+        for i in 0..self.mons.len() { self.cover(i); }
+    }
+    /// The lock of one monitor is a plain, solid colour. The wallpaper and the dot are the usual ones, which Hyprland shows above it, so nothing is
+    /// drawn or kept twice, and it looks like an empty workspace.
+    fn cover(&mut self, i: usize) {
+        let (m, e) = (&mut self.mons[i], &self.e);
+        if let Some(l) = self.held.as_ref().filter(|_| m.lock.is_none()) { m.lock = Some(Surf::lock(&e.g, Id(m.id, Part::Lock, e.serial()), &m.out, l)); }
+    }
+    /// The password was right. The card folds, and then the lock goes.
+    fn free(&mut self) {
+        if !self.shut { return; }
+        self.close_all();
+        match self.mons.first() { Some(m) => self.e.later(m.id, 260, T::Free), None => self.release() }
+    }
+    fn release(&mut self) {
+        if let Some(l) = self.held.take() { l.unlock_and_destroy(); }
+        for m in &mut self.mons { m.lock = None; }
+        self.shut = false;
+        // The lock has to be gone before the windows slide back, or nobody would see them do it.
+        let _ = self.conn.flush();
+        self.tell(json!({ "op": "lock_over" }));
+    }
+    /// Opens the password card, on the monitor with the pointer.
+    fn card(&mut self) {
+        if self.mons.is_empty() || self.e.st["lock"]["phase"] != "on" { return; }
+        let i = self.ptr.on.and_then(|p| self.mon(p.0)).unwrap_or(self.focused());
+        self.open(i, Mode::Unlock);
+        self.typing_by(Mode::Unlock);
+    }
+    /// At the lock every letter opens the card and already counts. Super opens and folds it. Returns whether the key still has to be typed.
+    fn wakes(&mut self, sym: xkb::Keysym, text: &str) -> bool {
+        use xkb::Keysym as K;
+        let at = self.mons.iter().position(|m| m.open);
+        if matches!(sym, K::Super_L | K::Super_R) { match at { Some(i) => self.close(i), None => self.card() } return false; }
+        if at.is_some() { return true; }
+        let letter = !text.is_empty() && !text.chars().any(char::is_control);
+        if letter || matches!(sym, K::Return | K::KP_Enter) { self.card(); }
+        letter && text != " " && self.mons.iter().any(|m| m.open)
+    }
+
     fn desktop(&mut self) {
+        if self.e.locked { return; }
         let l = self.e.st["desktop"]["monitors"].as_array().cloned().unwrap_or_default();
         for i in 0..self.mons.len() {
             let Some(d) = l.iter().find(|d| d["name"] == self.mons[i].name.as_str()) else { continue };
@@ -382,6 +476,15 @@ impl Ui {
 
     // Lists: tray menus, power, and questions from scripts
     fn show_list(&mut self, i: usize, prompt: &str, list: Vec<(String, String, Act)>) { if !self.mons[i].open { self.open(i, Mode::Fan) } self.mode(i, Mode::List); self.mons[i].prompt = prompt.into(); self.mons[i].list = list; self.redo(i); }
+    /// The history of what was copied, as a list to read and search. What is typed and chosen already stays.
+    fn clips(&mut self, i: usize) {
+        if self.mons[i].mode != Mode::List { self.mode(i, Mode::List); self.mons[i].prompt.clear(); }
+        self.mons[i].list = self.e.clips.as_array().into_iter().flatten().map(|c| {
+            let (t, pic) = (c["text"].as_str().unwrap_or(""), c["picture"] == true);
+            (if pic { format!("clip:{}", c["id"]) } else { String::new() }, if pic { format!("Picture, {t}") } else { t.split_whitespace().collect::<Vec<_>>().join(" ") }, (":clip".to_string(), c["id"].clone()))
+        }).collect();
+        self.redo(i);
+    }
     fn ask(&mut self, i: usize) {
         let Some(a) = self.e.asks().first().cloned() else { return };
         if a["approval"] == true { if self.mons[i].open { self.mode(i, Mode::Ask) } else { self.open(i, Mode::Ask) } return }
@@ -420,8 +523,7 @@ impl Ui {
                 self.e.call("clipboard.delete", json!({ "id": v }));
                 if let Value::Array(l) = &mut self.e.clips { l.retain(|c| c["id"] != v); }
                 // The next one takes its place.
-                self.mons[i].mid_id.clear();
-                self.redo(i)
+                if self.e.clips.as_array().is_some_and(|l| l.is_empty()) { self.mode(i, Mode::Clip) } else { self.clips(i) }
             }
             ":clip" => { self.e.copying = Some(self.e.call("clipboard.copy", json!({ "id": v }))); self.close(i); }
             ":net" => {
@@ -490,6 +592,7 @@ impl Ui {
         e.later(m.id, 1500, T::Think);
     }
     fn click(&mut self, i: usize) {
+        if self.e.locked { return self.card(); }
         match self.mons[i].sig.as_str() { "ask" | "pick" => self.ask(i), "msg" => self.open(i, Mode::Msg), _ => self.open(i, Mode::Fan) }
     }
 
@@ -500,7 +603,7 @@ impl Ui {
         let m = &mut self.mons[i];
         match m.mode {
             Mode::Ask => { if let Some(a) = self.e.asks().iter().find(|a| a["approval"] == true) { let id = a["id"].clone(); self.act(i, (":answer".into(), json!({ "id": id, "choice": -1 })), false) } return }
-            Mode::List => { let a = m.pieces.iter().filter(|p| p.live && p.id == "reply").flat_map(|p| &p.look.items).find(|x| x.kind == crate::paint::Kind::Sel).and_then(|x| x.act.clone()); if let Some(a) = a { self.act(i, a, false) } return }
+            Mode::List => { let a = m.pieces.iter().filter(|p| p.live && p.id == "reply").flat_map(|p| &p.look.items).find(|x| x.kind == crate::paint::Kind::Sel).and_then(|x| x.act.clone()); if let Some(a) = a { self.act(i, a, right) } return }
             Mode::Pass => {
                 let (name, p) = (m.who.clone(), std::mem::take(&mut m.q));
                 if p.is_empty() { return; }
@@ -509,12 +612,19 @@ impl Ui {
                 return self.join(i, format!("w:{name}"), "network.connect", json!({ "name": name, "password": p }));
             }
             Mode::Unlock => {
+                if self.e.locked {
+                    if self.e.st["lock"]["busy"] == true || m.q.is_empty() { return; }
+                    let p = std::mem::take(&mut m.q);
+                    m.cur = 0;
+                    self.tell(json!({ "op": "open_lock", "password": p }));
+                    return self.redo(i);
+                }
                 let (p, x) = (std::mem::take(&mut m.q), &self.e.st["unlock"]["extra"]);
                 m.cur = 0;
                 if p.is_empty() || self.e.st["unlock"]["busy"] == true { return self.redo(i); }
                 m.oops = "";
                 if x["fresh"] == true {
-                    match m.first.take() { None => { m.first = Some(p); return self.redo(i) } Some(f) if f != p => { m.oops = "These two were not the same."; return self.redo(i) } _ => {} }
+                    match m.first.take() { None => { m.first = Some(p); return self.redo(i) } Some(f) if f != p => { m.oops = "These two were not the same."; m.nope(); return self.redo(i) } _ => {} }
                 }
                 self.e.unlock(Some(&p), (!x["choice"].is_null()).then_some(m.tick));
                 return self.redo(i)
@@ -549,8 +659,7 @@ impl Ui {
         if s == " " && (self.mons[i].keyed || matches!(self.mons[i].mode, Mode::Media | Mode::Vol)) { return self.enter(i, false); }
         // Typing on the clipboard fan searches all of it.
         if self.mons[i].mode == Mode::Clip && !s.trim().is_empty() {
-            let l = self.e.clips.as_array().into_iter().flatten().map(|c| { let t = c["text"].as_str().unwrap_or(""); let pic = c["picture"] == true; (if pic { "@snip" } else { "" }.to_string(), if pic { format!("Picture {t}") } else { t.to_string() }, (":clip".to_string(), c["id"].clone())) }).collect();
-            self.show_list(i, "", l);
+            self.clips(i);
         }
         if self.mons[i].mode.steers() { self.typing_by(Mode::Fan); }
         let m = &mut self.mons[i];
@@ -572,9 +681,10 @@ impl Ui {
         if word { self.blink(i); }
     }
     fn key(&mut self, code: u32) {
+        let k = xkb::Keycode::new(code + 8);
+        if self.e.locked { let Some((s, t)) = self.keys.state.as_ref().map(|s| (s.key_get_one_sym(k), s.key_get_utf8(k))) else { return }; if !self.wakes(s, &t) { return; } }
         let Some(i) = self.mons.iter().position(|m| m.open) else { return };
         let Some(st) = &self.keys.state else { return };
-        let k = xkb::Keycode::new(code + 8);
         let (mut sym, text) = (st.key_get_one_sym(k), st.key_get_utf8(k));
         let has = |n: &str| st.mod_name_is_active(n, xkb::STATE_MODS_EFFECTIVE);
         let (ctrl, shift, other) = (has(xkb::MOD_NAME_CTRL), has(xkb::MOD_NAME_SHIFT), has(xkb::MOD_NAME_LOGO) || has(xkb::MOD_NAME_ALT));
@@ -606,9 +716,9 @@ impl Ui {
             K::Escape => if m.mode == Mode::Pass { self.mode(i, Mode::Net) } else if matches!(m.mode, Mode::Fan | Mode::Ask | Mode::Unlock) || m.q.is_empty() { self.close(i) } else { m.q.clear(); m.cur = 0; self.typed(i) },
             K::Return | K::KP_Enter => self.enter(i, shift),
             K::Menu => self.enter(i, true),
-            K::Delete if matches!(m.mode, Mode::Msg | Mode::Clip) => self.enter(i, true),
+            K::Delete if m.mode == Mode::Msg || m.clips() => self.enter(i, true),
             // One step back: to the messages, or to the main fan.
-            K::BackSpace if matches!(m.mode, Mode::Net | Mode::Blue | Mode::Msg | Mode::Cal | Mode::Clip | Mode::Media | Mode::Vol | Mode::Quiet | Mode::One) => { let to = if m.mode == Mode::One { Mode::Msg } else { Mode::Fan }; self.mode(i, to) }
+            K::BackSpace if matches!(m.mode, Mode::Net | Mode::Blue | Mode::Msg | Mode::Cal | Mode::Clip | Mode::Media | Mode::Vol | Mode::Quiet | Mode::One) || m.clips() && m.q.is_empty() => { let to = if m.mode == Mode::One { Mode::Msg } else { Mode::Fan }; self.mode(i, to) }
             K::Left | K::Right | K::Up | K::Down if ctrl && m.q.is_empty() && !matches!(m.mode, Mode::Pass | Mode::Unlock) => { let (x, y) = way(sym); self.shove(i, x, y) }
             // Both rings turn with A and D. W and S go a week back or on in the calendar, and make a sound louder or quieter.
             K::Up | K::Down if m.mode == Mode::Vol => { let n = self.e.level(&m.who) + if sym == K::Up { 5 } else { -5 }; self.dial(i, n) }
@@ -721,11 +831,13 @@ impl Ui {
     // Clock, sleep, timers
     fn sleep_timer(&mut self) {
         if let Some(i) = self.idle.take() { i.destroy(); }
-        let ms = (self.e.st["config"]["sleep_after"].as_f64().unwrap_or(40.0) * 1000.0) as u32;
+        let ms = if self.e.locked { 10_000 } else { (self.e.st["config"]["sleep_after"].as_f64().unwrap_or(40.0) * 1000.0) as u32 };
         self.idle = self.notifier.as_ref().map(|n| n.get_idle_notification(ms, &self.seat, &self.e.g.qh, ()));
     }
     fn wake(&mut self, up: bool) {
         self.e.asleep = !up;
+        // Nobody is there any more: a half-typed password does not stay.
+        if !up && self.e.locked { self.close_all(); }
         for i in 0..self.mons.len() {
             let (m, e) = (&mut self.mons[i], &self.e);
             if !m.open { m.aim(e, if up { 16.0 } else { 9.0 }); }
@@ -776,7 +888,10 @@ impl Ui {
             T::Count => self.count(i),
             T::Meters => if m.open { e.load = crate::daemon::system(&mut e.cpu); e.later(id, 2000, T::Meters); if m.mode == Mode::Fan { self.redo(i) } },
             T::Again => m.dirty = true,
-            T::Repeat => if let Some(k) = self.keys.held { e.later(id, 1000 / self.keys.rate.0.max(1) as u64, T::Repeat); self.key(k) },
+            T::Shut => self.shut(),
+            T::Free => self.release(),
+            // The eye has to follow a list that turns, so it is not turned at the full speed of the keyboard.
+            T::Repeat => if let Some(k) = self.keys.held { e.later(id, 1000 / self.keys.rate.0.clamp(1, if m.open && m.sub() { 11 } else { 1000 }) as u64, T::Repeat); self.key(k) },
             T::Save => { let _ = std::fs::create_dir_all(state_dir()); let _ = std::fs::write(state_dir().join("dot.json"), self.homes.to_string()); }
         }
     }
@@ -824,10 +939,10 @@ impl Ui {
     }
 
     fn message(&mut self, v: Value) {
-        if v["event"] == "state" { if let Value::Object(s) = v["state"].clone() { let c = s.get("config").cloned(); self.e.st = s; if let Some(c) = c { self.changed("config", c); } self.e.vol = self.e.st["audio"]["level"].as_i64().unwrap_or(0); self.desktop(); self.first = true; if !self.e.asks().is_empty() { self.signs(); } if !self.e.st["unlock"].is_null() { self.unlock(); } } return; }
+        if v["event"] == "state" { if let Value::Object(s) = v["state"].clone() { let c = s.get("config").cloned(); self.e.st = s; if let Some(c) = c { self.changed("config", c); } self.e.vol = self.e.st["audio"]["level"].as_i64().unwrap_or(0); self.desktop(); self.first = true; if !self.e.asks().is_empty() { self.signs(); } if !self.e.st["unlock"].is_null() { self.unlock(); } self.lock_says(&Value::Null); } return; }
         if v["event"] == "change" { let k = v["key"].as_str().unwrap_or("").to_string(); return self.changed(&k, v["value"].clone()); }
         if v["event"] == "dot" {
-            if self.mons.is_empty() { return; }
+            if self.e.locked || self.mons.is_empty() { return; }
             let open = self.mons.iter().any(|m| m.open);
             if v["do"] == "open" {
                 let to = match v["what"].as_str().unwrap_or("") { "wifi" => ":wifi", "bluetooth" => ":bt", "messages" => ":bell", "media" => ":media", "calendar" => ":cal", "clipboard" => ":clips", _ => ":vol" };
@@ -858,7 +973,12 @@ impl Ui {
             if matches!(what, Mode::Clip | Mode::Media) {
                 let l = if v["ok"].is_null() { v["error"].clone() } else { v["ok"].clone() };
                 if what == Mode::Clip { self.e.clips = l } else { (self.e.tunes, self.e.tuned) = (if l.is_array() { l } else { json!([]) }, Instant::now()) }
-                for i in 0..self.mons.len() { if self.mons[i].open && self.mons[i].mode == what { self.redo(i) } }
+                for i in 0..self.mons.len() {
+                    let m = &self.mons[i];
+                    // Who types before the list is there gets it with the words already in the search.
+                    if what == Mode::Clip && self.e.clips.as_array().is_some_and(|l| !l.is_empty()) && m.open && (m.mode == what || m.mode == Mode::List && m.list.is_empty()) { self.clips(i) }
+                    else if m.open && m.mode == what { self.redo(i) }
+                }
                 return;
             }
             let (old, key) = if what == Mode::Net { (&mut self.e.nets, "name") } else { (&mut self.e.blues, "address") };
@@ -873,7 +993,7 @@ impl Ui {
             let i = self.mons.iter().position(|m| m.open && matches!(m.mode, Mode::Net | Mode::Blue));
             if let Some(err) = v["error"].as_str() {
                 let again = err.strip_prefix(crate::radio::PASSWORD).map(|r| format!("That password did not work{r}."));
-                match (key.strip_prefix("w:"), again, i) { (Some(n), Some(t), Some(i)) if self.mons[i].mode == Mode::Net => return self.password(i, n, &t), _ => self.e.trouble = Some((key, err.into())) }
+                match (key.strip_prefix("w:"), again, i) { (Some(n), Some(t), Some(i)) if self.mons[i].mode == Mode::Net => { self.password(i, n, &t); return self.mons[i].nope() } _ => self.e.trouble = Some((key, err.into())) }
             }
             if let Some(i) = i { self.e.later(self.mons[i].id, 100, T::Lists); self.redo(i) }
             return;
@@ -933,6 +1053,7 @@ impl Ui {
         m.dot = Some(Surf::new(&e.g, Id(m.id, Part::Dot, e.serial()), &m.out, Some((m.s[X].c.round() as i32 - BOX / 2, m.s[Y].c.round() as i32 - BOX / 2, BOX, BOX)), false));
         if !e.asleep { e.later(m.id, 2500, T::Blink); e.later(m.id, 1500, T::Think); e.later(m.id, 3000, T::Watch); }
         if self.first { self.desktop(); self.wallpaper(i); }
+        if self.e.locked { self.cover(i); self.rest(i); }
     }
 }
 impl Dispatch<wl_output::WlOutput, u32> for Ui {
@@ -954,7 +1075,7 @@ impl Dispatch<ls::ZwlrLayerSurfaceV1, Id> for Ui {
     fn event(s: &mut Self, l: &ls::ZwlrLayerSurfaceV1, ev: ls::Event, id: &Id, _: &Connection, _: &QueueHandle<Self>) {
         let Some(i) = s.mon(id.0) else { return };
         let (m, e) = (&mut s.mons[i], &s.e);
-        let slot = match id.1 { Part::Dot => &mut m.dot, Part::Fan => &mut m.fan, Part::Catch => &mut m.catch, Part::Wall => &mut m.wall };
+        let slot = match id.1 { Part::Dot => &mut m.dot, Part::Fan => &mut m.fan, Part::Catch => &mut m.catch, _ => &mut m.wall };
         let Some(f) = slot.as_mut().filter(|f| f.id == *id) else { return };
         match ev {
             ls::Event::Configure { serial, width, height } => {
@@ -967,6 +1088,35 @@ impl Dispatch<ls::ZwlrLayerSurfaceV1, Id> for Ui {
             ls::Event::Closed => { *slot = None; m.waiting = false; }
             _ => {}
         }
+    }
+}
+impl Dispatch<lock::ExtSessionLockV1, ()> for Ui {
+    fn event(s: &mut Self, l: &lock::ExtSessionLockV1, ev: lock::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if s.held.as_ref() != Some(l) { return; }
+        match ev {
+            lock::Event::Locked => {
+                s.shut = true;
+                s.tell(json!({ "op": "locked" }));
+                if s.e.st["lock"]["phase"] == "off" { s.free(); }
+            }
+            // Another program has locked the screen, or this lock is no longer wanted.
+            lock::Event::Finished => { l.destroy(); s.held = None;
+                // Hyprland never made surfaces for a lock that it refused, and closes the connection when they are destroyed.
+                for m in &mut s.mons { if let Some(f) = m.lock.take() { std::mem::forget(f); } }
+                s.tell(json!({ "op": "lock_over", "failed": true })); }
+            _ => {}
+        }
+    }
+}
+impl Dispatch<sl::ExtSessionLockSurfaceV1, Id> for Ui {
+    fn event(s: &mut Self, l: &sl::ExtSessionLockSurfaceV1, ev: sl::Event, id: &Id, _: &Connection, _: &QueueHandle<Self>) {
+        let sl::Event::Configure { serial, width, height } = ev else { return };
+        let Some(i) = s.mon(id.0) else { return };
+        let Some(f) = s.mons[i].lock.as_mut().filter(|f| f.id == *id) else { return };
+        l.ack_configure(serial);
+        (f.w, f.h, f.ready) = (width as i32, height as i32, true);
+        let c = s.e.theme.solid;
+        f.paint(&s.e.g, 1.0, false, None, |cr| { cr.set_source_rgb(c.0, c.1, c.2); let _ = cr.paint(); });
     }
 }
 impl Dispatch<wl_callback::WlCallback, Id> for Ui {
@@ -1040,6 +1190,7 @@ impl Dispatch<rel::ZwpRelativePointerV1, ()> for Ui {
         let Some(i) = s.mon(id) else { return };
         s.ptr.far = (s.ptr.far.0 + dx, s.ptr.far.1 + dy);
         let (m, e) = (&mut s.mons[i], &s.e);
+        if e.locked { return; }
         if !m.drag && s.ptr.far.0.hypot(s.ptr.far.1) > 6.0 {
             m.drag = true; m.scan = None; m.roll = false;
             // While the workspace wheel is out it also draws the dot, and the dot itself would stay behind. Fold it at once.
@@ -1076,7 +1227,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Ui {
                 let (Some(id), down) = (s.ptr.on, state == WEnum::Value(wl_pointer::ButtonState::Pressed)) else { return };
                 let Some(i) = s.mon(id.0) else { return };
                                 match id.1 {
-                    Part::Catch => if down { s.close_all() },
+                    Part::Catch => if down { s.leave() },
                     Part::Dot => if button == 0x110 {
                         if down { let (m, e) = (&mut s.mons[i], &s.e); m.reach(e, true); s.ptr.down = Some((s.mons[i].s[X].c, s.mons[i].s[Y].c)); s.ptr.far = (0.0, 0.0); }
                         else if s.ptr.down.take().is_some() {
@@ -1092,9 +1243,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Ui {
                             // A right click on the bar mutes, like one on the circle.
                             (_, Some((a, _))) if a == ":bar" => if button == 0x111 { let id = m.who.clone(); s.hush(&id) } else { m.dial = true; s.turn_dial(i) },
                             (_, Some(a)) => s.act(i, a, button == 0x111),
-                            _ => if m.open { s.close_all() },
+                            _ => if m.open { s.leave() },
                         }
                     }
+                    Part::Lock => if down && s.mons.iter().any(|m| m.open) { s.leave() },
                     Part::Wall => {}
                 }
             }
@@ -1191,6 +1343,7 @@ delegate_noop!(Ui: WpCursorShapeDeviceV1);
 delegate_noop!(Ui: ZwpRelativePointerManagerV1);
 delegate_noop!(Ui: ZwpTextInputManagerV3);
 delegate_noop!(Ui: ExtIdleNotifierV1);
+delegate_noop!(Ui: ExtSessionLockManagerV1);
 
 /// Fires at each full minute, and also when the clock is changed or the computer wakes up.
 fn minute_timer() -> Option<OwnedFd> { unsafe { let fd = libc::timerfd_create(libc::CLOCK_REALTIME, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC); (fd >= 0).then(|| OwnedFd::from_raw_fd(fd)) } }
@@ -1242,11 +1395,11 @@ pub fn run() -> Res<()> {
     let ime = bind!(1).ok().map(|m: ZwpTextInputManagerV3| m.get_text_input(&seat, &qh, ()));
     let config = crate::config::defaults();
     let old = Instant::now() - Duration::from_secs(1);
-    let e = Env { g, theme: Theme::read(&config, 1), icons: RefCell::new(Icons::new(wake.clone())), labels: Default::default(), st: Map::from_iter(["asks", "tray", "audio", "media", "network", "bluetooth", "notifications", "theme", "desktop", "unlock", "microphone", "camera"].map(|k| (k.to_string(), Value::Null)).into_iter().chain([("config".to_string(), config)])),
-        apps: vec![], apps_at: None, asleep: false, vol: 0, load: Value::Null, cpu: (0, 0), unread: HashSet::new(), timers: RefCell::new(vec![]), n: Cell::new(0), sock: sock.try_clone()?, calls: Cell::new(0), menu: None, nets: Value::Null, blues: Value::Null, clips: Value::Null, tunes: Value::Null, tuned: old, copying: None, asked: None, looks: 0, busy: None, trouble: None, vol_busy: None, vol_next: None, vol_app: (String::new(), 0), vol_mine: old };
+    let e = Env { g, theme: Theme::read(&config, 1), icons: RefCell::new(Icons::new(wake.clone())), labels: Default::default(), st: Map::from_iter(["asks", "tray", "audio", "media", "network", "bluetooth", "notifications", "theme", "desktop", "unlock", "lock", "microphone", "camera"].map(|k| (k.to_string(), Value::Null)).into_iter().chain([("config".to_string(), config)])),
+        apps: vec![], apps_at: None, asleep: false, locked: false, vol: 0, load: Value::Null, cpu: (0, 0), unread: HashSet::new(), timers: RefCell::new(vec![]), n: Cell::new(0), sock: sock.try_clone()?, calls: Cell::new(0), menu: None, nets: Value::Null, blues: Value::Null, clips: Value::Null, tunes: Value::Null, tuned: old, copying: None, asked: None, looks: 0, busy: None, trouble: None, vol_busy: None, vol_next: None, vol_app: (String::new(), 0), vol_mine: old };
     let homes = std::fs::read_to_string(state_dir().join("dot.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object).unwrap_or(json!({}));
     let mut ui = Ui { e, mons: vec![], xdg: bind!(3)?, capture: bind!(3).ok(), ptr: Pointer::default(), keys: Keys { ctx: xkb::Context::new(xkb::CONTEXT_NO_FLAGS), state: None, rate: (0, 0), held: None, focus: false }, shape: None, shapes: bind!(1).ok(), rels: bind!(1).ok(),
-        _ime: ime, ime_next: (None, None, 0), notifier: bind!(1).ok(), idle: None, seat, uid: 0, homes, first: false };
+        _ime: ime, ime_next: (None, None, 0), notifier: bind!(1).ok(), idle: None, seat, uid: 0, homes, first: false, locker: bind!(1).ok(), held: None, shut: false, conn: conn.clone() };
     ui.e.read_apps();
     ui.e.load = crate::daemon::system(&mut ui.e.cpu);
     for o in globals.contents().clone_list().into_iter().filter(|g| g.interface == "wl_output") { ui.plug(globals.registry(), o.name, o.version, &qh); }

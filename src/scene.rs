@@ -74,10 +74,14 @@ fn dusk(cr: &Context, w: f64, h: f64) {
         }
     }
     // The cushion gives way where the cat lies, and the low sun throws a shadow to the other side.
-    let _ = cr.save(); cr.translate(cx + 3.0 * z, ground + 0.8 * z); cr.scale(56.0 * z, 6.5 * z);
-    let g = cairo::RadialGradient::new(0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
-    for (at, a) in [(0.0, 0.62), (0.6, 0.42), (1.0, 0.0)] { g.add_color_stop_rgba(at, 0.13, 0.07, 0.16, a); }
-    let _ = cr.set_source(&g); round(cr, 0.0, 0.0, 1.0); let _ = cr.fill(); let _ = cr.restore();
+    // Two soft pools: a tight one at the foot of the numbers, and a wide, thin one that drifts away from the sun.
+    for (x, y, rx, ry, a) in [(15.0, 4.6, 62.0, 8.2, 0.44), (1.0, 0.5, 42.0, 2.3, 0.5)] {
+        let _ = cr.save(); cr.translate(cx + x * z, ground + y * z); cr.scale(rx * z, ry * z);
+        let g = cairo::RadialGradient::new(0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+        // The fall of a bell curve, which has no visible edge.
+        for n in 0..=8 { let r = n as f64 / 8.0; g.add_color_stop_rgba(r, 0.13, 0.07, 0.16, a * ((-3.2 * r * r).exp() - 0.04).max(0.0)); }
+        let _ = cr.set_source(&g); round(cr, 0.0, 0.0, 1.0); let _ = cr.fill(); let _ = cr.restore();
+    }
     // Grass beside it, and further away.
     for (x, y, s) in [(cx - 60.0 * z, ground + 3.0 * z, 1.0), (cx + 57.0 * z, ground + 5.0 * z, 0.8), (cx - 78.0 * z, ground + 9.0 * z, 0.7)] {
         for (lean, tall) in [(-5.0, 9.0), (-1.5, 14.0), (2.5, 11.5), (6.0, 7.5)] {

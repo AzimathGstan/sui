@@ -50,7 +50,7 @@ The cats pick up a **microphone** when a program listens, put on a **camera** wh
 | Memory | **about 45 MB**, every loaded library counted in full, plus swap |
 | GPU memory | **none.** It draws in software and loads no GPU driver |
 | CPU while idle | 0.2% of one core awake, up to 0.4% with a cat that swings its tail, nothing measurable asleep |
-| Code | about 6,200 lines of Rust, no UI toolkit |
+| Code | about 6,600 lines of Rust, no UI toolkit |
 
 Measured on two monitors with Hyprland 0.56 and 0.57. The 24-hour run is still to come.
 
@@ -73,7 +73,7 @@ To open the dot by tapping Super, in a Lua config for Hyprland:
 hl.bind("SUPER + SUPER_L", hl.dsp.exec_cmd("/path/to/sui call dot.toggle"), { release = true })
 ```
 
-Some features use other programs when they are installed: NetworkManager, BlueZ, `cliphist` and `wl-clipboard` (clipboard history), `grim` and `slurp` (screenshots), `imagemagick` and `rsvg-convert` (pictures and icons), and `hyprlock`.
+Some features use other programs when they are installed: NetworkManager, BlueZ, `cliphist` and `wl-clipboard` (clipboard history), `grim` and `slurp` (screenshots), `imagemagick` and `rsvg-convert` (pictures and icons), and `hyprlock` (only if sui cannot lock the screen itself).
 
 ### Keys
 
@@ -108,6 +108,12 @@ printf 'red\ngreen\nblue\n' | sui pick --prompt 'Which colour?'
 Everyday things, like changing the volume or opening a program, just happen. Closing a window, reading your clipboard, joining a network or shutting down wait for your answer at the dot, and no answer means no. What was done, and by whom, is written to `~/.local/state/sui/actions.log`.
 
 Know the limits. Agents can read window titles and messages without asking, but never password prompts. And the questions only hold back an agent that uses `sui mcp`: one that may also run any command on your computer can go around them.
+
+## Locking
+
+`sui call system.lock`, or Lock in the power menu. The windows slide away as if you changed the workspace, and the avatar is your clock. Start typing your password, or tap Super. After ten seconds without anybody the avatar falls asleep.
+
+The lock is a real one, made by the compositor: if sui crashes, the screen stays locked. To lock before the computer sleeps, use `sui call system.lock --now true`, for example in `hypridle.conf`.
 
 ## Sharing the screen
 

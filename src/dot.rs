@@ -22,6 +22,8 @@ impl Spring {
 pub const X: usize = 0; pub const Y: usize = 1; const R: usize = 2; const AX: usize = 3; const AY: usize = 4; const AW: usize = 5; const AH: usize = 6;
 const BX: usize = 7; const BY: usize = 8; const BW: usize = 9; const BH: usize = 10; const TY: usize = 11; const TS: usize = 12; pub const B: usize = 13;
 const P1: usize = 14; const P2: usize = 15; const P3: usize = 16; const P4: usize = 17; const M: usize = 18; const P5: usize = 19; const D: usize = 20; const W: usize = 21; const TIP: usize = 22; pub const G: usize = 23; const PROP: usize = 24; const N: usize = 27;
+const SHAKE: f64 = 0.45;
+const NAP: f64 = 2.8;
 /// Distance from the screen edge to the middle of a dot at rest there.
 pub const EDGE: f64 = 36.0;
 /// The surface around a resting dot. Only the middle is ever painted. The rest is there for dragging: Hyprland lets go of a
@@ -49,7 +51,8 @@ const TURN: f64 = 360.0 / 14.0;
 const GAP: f64 = 0.24;
 fn outer(i: f64) -> f64 { (i - 4.5) * 10.4 }
 
-pub struct Piece { pub id: String, pub look: Look, pub sprite: Option<Sprite>, key: (Option<usize>, u32, u32), pub live: bool, side: f64, pub s: [Spring; 4], wait: f64, new: bool }
+pub struct Piece { pub id: String, pub look: Look, pub sprite: Option<Sprite>, key: (Option<usize>, u32, u32), pub live: bool, side: f64, pub s: [Spring; 4], wait: f64, new: bool, /// Its place in a list, and where it goes when the list turns it away.
+    idx: usize, out: Option<[f64; 3]> }
 
 /// `Net`, `Blue` and `Msg` are fans of their own: networks, devices, messages. `One` is a whole message, `Pass` asks for a password,
 /// `Peek` is a message that came by itself. `Cal` is the calendar, `Clip` a fan of copied things, `Media` the player. `Unlock` is a program that needs a password.
@@ -65,7 +68,7 @@ pub enum Hover { None, Dot, Ring(usize), Space(usize), Day(i64), Dial, Piece(Str
 
 pub struct Mon {
     pub id: u32, pub out: WlOutput, pub name: String, pub w: f64, pub h: f64, pub scale: f64,
-    pub dot: Option<Surf>, pub fan: Option<Surf>, pub catch: Option<Surf>, pub wall: Option<Surf>, pub org: (f64, f64),
+    pub dot: Option<Surf>, pub fan: Option<Surf>, pub catch: Option<Surf>, pub wall: Option<Surf>, pub lock: Option<Surf>, pub org: (f64, f64),
     pub s: [Spring; N], om: f64, pub open: bool, pub mode: Mode, pub flash: String, pub sig: String, pub look: (f64, f64), pub wide: f64,
     pub roll: bool, pub turn: f64, pub peek: bool, pub at: (f64, f64), pub home: (f64, f64), /// On an empty screen the dot is large and has a place of its own: whether it is there, whether it is large, and where the person put it.
     pub perch: bool, pub sit: bool, pub seat: Option<(f64, f64)>, mid: f64, dir: f64, g: f64,
@@ -77,7 +80,10 @@ pub struct Mon {
     pub keyed: bool, /// Alt is held, and maybe Shift: every button shows its key.
     pub hint: Option<bool>, /// The box on the card of the keyring, and the first time a new password was typed.
     pub tick: bool, pub first: Option<String>, /// What was wrong with that.
-    pub oops: &'static str, /// Where in the track the knob is being dragged, from 0 to 1.
+    pub oops: &'static str, /// How long the dot still shakes its head, in seconds.
+    shake: f64, /// For how long it has been asleep, up to the moment when all three z are out.
+    nap: f64, sleepy: bool, /// Which way a list faces and how large it is, for as long as it is out. `spun` is how far it was just turned.
+    hold: Option<((Mode, usize, i32, i32), (f64, f64))>, spun: i64, /// Where in the track the knob is being dragged, from 0 to 1.
     pub seek: Option<f64>,
     /// The resting cat without its eyes, and what it was drawn for: side of the tail, avatar, theme, then scale, place and battery, and what it holds.
     coat: std::cell::RefCell<Option<((i32, cat::Kind, u32, [u64; 4], [f64; 3]), ImageSurface)>>,
@@ -87,8 +93,8 @@ pub struct Mon {
 
 impl Mon {
     pub fn new(id: u32, out: WlOutput) -> Self {
-        Mon { id, out, name: String::new(), w: 0.0, h: 0.0, scale: 1.0, dot: None, fan: None, catch: None, wall: None, org: (0.0, 0.0), s: [Spring::default(); N], om: 18.0, open: false, mode: Fan, flash: String::new(), sig: String::new(),
-            look: (0.0, 0.0), wide: 0.0, roll: false, turn: 0.0, peek: false, at: (1.0, 1.0), home: (1.0, 1.0), perch: false, sit: false, seat: None, hint: None, tick: false, first: None, oops: "", mid: -0.75 * PI, dir: 1.0, g: 1.0, q: String::new(), cur: 0, pre: String::new(), sel: 0, hits: vec![], talk: vec![], list: vec![], prompt: String::new(), mid_at: 0, mid_id: String::new(), lit: false, step_by: 0, who: String::new(), one: 0, day: 0, tones: 0, away: false, keyed: false, seek: None,
+        Mon { id, out, name: String::new(), w: 0.0, h: 0.0, scale: 1.0, dot: None, fan: None, catch: None, wall: None, lock: None, org: (0.0, 0.0), s: [Spring::default(); N], om: 18.0, open: false, mode: Fan, flash: String::new(), sig: String::new(),
+            look: (0.0, 0.0), wide: 0.0, roll: false, turn: 0.0, peek: false, at: (1.0, 1.0), home: (1.0, 1.0), perch: false, sit: false, seat: None, hint: None, tick: false, first: None, oops: "", shake: 0.0, nap: 0.0, sleepy: false, hold: None, spun: 0, mid: -0.75 * PI, dir: 1.0, g: 1.0, q: String::new(), cur: 0, pre: String::new(), sel: 0, hits: vec![], talk: vec![], list: vec![], prompt: String::new(), mid_at: 0, mid_id: String::new(), lit: false, step_by: 0, who: String::new(), one: 0, day: 0, tones: 0, away: false, keyed: false, seek: None,
             coat: Default::default(), pieces: vec![], desk: Value::Null, full: false, hover: Hover::None, over: false, drag: false, held: false, dial: false, dirty: false, waiting: false, run: false, last: Instant::now(), posted: (i32::MIN, 0), drawn: (vec![], String::new(), 0), scan: None, moved: None, frames: 0, cost: 0.0 }
     }
     pub fn centre(&self, p: (f64, f64)) -> (f64, f64) { let m = if self.full && !self.open { 17.0 } else { EDGE }; (m + p.0 * (self.w - 2.0 * m), m + p.1 * (self.h - 2.0 * m)) }
@@ -155,6 +161,7 @@ impl Mon {
     /// Decides where every moving part should end up. The springs do the rest.
     pub fn aim(&mut self, e: &Env, om: f64) {
         if om > 0.0 { self.om = om; }
+        self.sleepy = e.asleep && !self.open && !self.peek && !self.full;
         let small = self.full && !self.open;
         let large = self.sit && !self.open && !self.peek && !self.roll && !self.full;
         if large && !self.drag { self.at = self.seat_at(e); }
@@ -279,16 +286,32 @@ impl Mon {
                 let inside = |a: f64, q: f64, off: f64| { let (x, y) = (cx + a.cos() * q - a.sin() * off, cy + a.sin() * q + a.cos() * off); x > 7.0 && x < w - 7.0 && y > 7.0 && y < h - 7.0 };
                 let fits = |mid: f64, g: f64| [-47.0, 0.0, 47.0].iter().all(|a| inside(mid + a * DEG, arc * g, 0.0)) && sizes.iter().enumerate().all(|(i, s)| { let a = at(mid, i); [-0.5, 0.5].iter().all(|o| inside(a, r0 * g, o * s.1 * g) && inside(a, (r0 + s.0) * g, o * s.1 * g)) });
                 let ways = [self.mid, -90.0 * DEG, -135.0 * DEG, -45.0 * DEG, PI, 0.0, 90.0 * DEG, 135.0 * DEG, 45.0 * DEG];
-                (self.mid, self.g) = [1.0, 0.92, 0.84, 0.76, 0.68, 0.6].iter().find_map(|g| ways.iter().find(|m| fits(**m, *g)).map(|m| (*m, *g))).unwrap_or((self.mid, 0.6));
+                // A list keeps its direction while it turns, whatever is written on the blades. It may only become a little smaller.
+                let key = (self.mode, live.len(), cx.round() as i32, cy.round() as i32);
+                let held = self.hold.filter(|h| list && h.0 == key).map(|h| h.1);
+                let ways = held.map_or(ways.to_vec(), |h| vec![h.0]);
+                (self.mid, self.g) = [1.0, 0.92, 0.84, 0.76, 0.68, 0.6].iter().filter(|g| held.is_none_or(|h| **g <= h.1)).find_map(|g| ways.iter().find(|m| fits(**m, *g)).map(|m| (*m, *g))).unwrap_or((held.map_or(self.mid, |h| h.0), 0.6));
+                self.hold = list.then_some((key, (self.mid, self.g)));
                 self.dir = flip(self.mid);
-                for (n, i) in live.iter().enumerate() {
-                    let a = at(self.mid, n);
+                let (mid_a, q, by) = (self.mid, r0 * self.g, std::mem::take(&mut self.spun) as f64);
+                let pose = |n: f64| {
+                    let a = mid_a + way(mid_a) * (n - mid) * step;
                     let side = if a.cos() < -0.01 || (a.cos().abs() <= 0.01 && hx < 0.0) { -1.0 } else { 1.0 };
-                    let ro = (a / DEG - if side < 0.0 { 180.0 } else { 0.0 } + 540.0).rem_euclid(360.0) - 180.0;
+                    ([cx + a.cos() * q, cy + a.sin() * q, (a / DEG - if side < 0.0 { 180.0 } else { 0.0 } + 540.0).rem_euclid(360.0) - 180.0], side)
+                };
+                for (n, i) in live.iter().enumerate() {
+                    let (to, side) = pose(n as f64);
                     let p = &mut self.pieces[*i];
                     p.side = side;
-                    for (k, v) in [cx + a.cos() * r0 * self.g, cy + a.sin() * r0 * self.g, ro, big(n)].into_iter().enumerate() { p.s[k].t = v; }
+                    // A list that turns takes blades in at one end and lets them go at the other. Through the dot they would pile up.
+                    if list && by != 0.0 && (p.new || (p.idx as f64 - by - n as f64).abs() > 0.5) {
+                        for (k, v) in pose(n as f64 + by).0.into_iter().chain([0.2]).enumerate() { p.s[k] = Spring { c: v, v: 0.0, t: v }; }
+                        (p.new, p.wait) = (false, 0.0);
+                    }
+                    (p.idx, p.out) = (n, None);
+                    for (k, v) in to.into_iter().chain([big(n)]).enumerate() { p.s[k].t = v; }
                 }
+                if list && by != 0.0 { for p in self.pieces.iter_mut().filter(|p| !p.live && p.out.is_none()) { p.out = Some(pose(p.idx as f64 - by).0); } }
             }
             for (n, i) in live.iter().enumerate() {
                 let p = &mut self.pieces[*i];
@@ -297,15 +320,17 @@ impl Mon {
                     p.wait = n as f64 * 0.012 + if card { 0.0 } else { 0.02 };
                 }
             }
-        } else { for p in &mut self.pieces { p.live = false; } }
-        for p in self.pieces.iter_mut().filter(|p| !p.live) { p.s[0].t = cx; p.s[1].t = cy; p.s[3].t = 0.0; p.wait = 0.0; }
+        } else { self.hold = None; for p in &mut self.pieces { (p.live, p.out) = (false, None); } }
+        for p in self.pieces.iter_mut().filter(|p| !p.live) { if let Some(o) = p.out { for (s, v) in p.s.iter_mut().zip(o) { s.t = v; } } else { p.s[0].t = cx; p.s[1].t = cy; } p.s[3].t = 0.0; p.wait = 0.0; }
         self.dirty = true;
         self.touch(e);
     }
     /// Width of the chat column.
     /// How far from the middle of the dot a card starts. The soft cat is long, and the tails of two others reach out toward the card.
     fn beside(&self, e: &Env) -> f64 { if matches!(e.face(), "soft_cat" | "cat" | "black_cat") { 53.0 } else { 36.0 } }
-    fn width(&self, e: &Env) -> f64 { let cx = self.centre(self.at).0; ((cx - 10.0).max(self.w - cx - 10.0) + 2.0 - self.beside(e)).min(if matches!(self.mode, One | Ask | Unlock) { 320.0 } else { 300.0 }) }
+    /// The list is the history of what was copied.
+    pub fn clips(&self) -> bool { self.mode == List && self.list.first().is_some_and(|l| l.2 .0 == ":clip") }
+    fn width(&self, e: &Env) -> f64 { let cx = self.centre(self.at).0; ((cx - 10.0).max(self.w - cx - 10.0) + 2.0 - self.beside(e)).min(if self.clips() { 380.0 } else if matches!(self.mode, One | Ask | Unlock) { 320.0 } else { 300.0 }) }
 
     /// Decides which pieces are out. Ones that stay glide to their new place, the rest fold back into the dot.
     pub fn area(&mut self, e: &Env) {
@@ -326,6 +351,15 @@ impl Mon {
             Cal => { if self.tones > 0 { (self.tones, self.s[P5].c) = (0, 0.0); } l = self.days() }
             Clip => l = self.copied(e),
             Media => l = self.player(e),
+            // The person comes back to a locked screen.
+            Unlock if e.locked => {
+                let u = &e.st["lock"];
+                let (busy, note) = (u["busy"] == true, u["note"].as_str().unwrap_or(""));
+                l.push(("typing".into(), mine(vec![self.typing(if busy { "Checking\u{2026}" } else { "Password" })], true)));
+                let mut v = vec![lock(e, format!("since {}", u["since"].as_str().unwrap_or("just now")), "Locked".into(), !note.is_empty())];
+                if !note.is_empty() { v.push(Item { warn: true, ..Item::new(Kind::Text, "", note) }); }
+                l.push(("reply".into(), say(v, true)));
+            }
             Unlock => {
                 let u = &e.st["unlock"];
                 let (s, busy) = (|k: &str| u[k].as_str().unwrap_or("").to_string(), u["busy"] == true);
@@ -364,14 +398,15 @@ impl Mon {
                 l.push((format!("a{}", a["id"]), say(vec![Item::new(Kind::Text, "", a["text"].as_str().unwrap_or("")), Item::new(Kind::Gold, "", "Deny").act(":answer", json!({ "id": a["id"], "choice": -1 })), Item::new(Kind::Button, "", "Allow once").act(":answer", json!({ "id": a["id"], "choice": 1 }))], true)));
             },
             List => {
-                if !q.is_empty() || !self.pre.is_empty() { l.push(("typing".into(), mine(vec![self.typing("")], true))); }
+                let clip = self.clips();
+                if clip || !q.is_empty() || !self.pre.is_empty() { l.push(("typing".into(), mine(vec![self.typing(&if clip { format!("Search {} copied things", self.list.len()) } else { String::new() })], true))); }
                 let low = q.to_lowercase();
                 let found: Vec<usize> = (0..self.list.len()).filter(|i| low.split_whitespace().all(|w| self.list[*i].1.to_lowercase().contains(w))).collect();
                 self.sel = self.sel.min(found.len().saturating_sub(1));
                 let from = self.sel.saturating_sub(3).min(found.len().saturating_sub(7));
                 let mut v = vec![];
                 if !self.prompt.is_empty() { v.push(Item::new(Kind::Text, "", self.prompt.clone())); }
-                for (n, i) in found.iter().enumerate().skip(from).take(7) { let (ic, t, a) = &self.list[*i]; let ic = if a.0 != ":tick" { ic } else if self.tick { "@ticked" } else { "@box" }; v.push(Item::new(if n == self.sel { Kind::Sel } else { Kind::Row }, ic, t.clone()).act(&a.0, a.1.clone())); }
+                for (n, i) in found.iter().enumerate().skip(from).take(7) { let (ic, t, a) = &self.list[*i]; let ic = if a.0 != ":tick" { ic } else if self.tick { "@ticked" } else { "@box" }; v.push(Item::new(if n == self.sel { Kind::Sel } else { Kind::Row }, ic, t.clone()).act(&a.0, a.1.clone())); if clip { v.last_mut().unwrap().at = if n == self.sel { 4 } else { 1 }; } }
                 if found.is_empty() { v.push(Item::new(Kind::Text, "", "Nothing matches.")); }
                 l.push(("reply".into(), say(v, true)));
             }
@@ -394,7 +429,7 @@ impl Mon {
         } }
         let mut old = std::mem::take(&mut self.pieces);
         for (id, mut look) in l {
-            let mut p = match old.iter().position(|p| p.id == id) { Some(i) => old.remove(i), None => Piece { id, look: look.clone(), sprite: None, key: (None, 0, 0), live: true, side: -1.0, s: Default::default(), wait: 0.0, new: true } };
+            let mut p = match old.iter().position(|p| p.id == id) { Some(i) => old.remove(i), None => Piece { id, look: look.clone(), sprite: None, key: (None, 0, 0), live: true, side: -1.0, s: Default::default(), wait: 0.0, new: true, idx: 0, out: None } };
             look.tail = p.look.tail;
             if p.look != look { p.look = look; p.sprite = None; }
             // A piece that was folding away and is wanted again turns around where it is.
@@ -419,7 +454,8 @@ impl Mon {
         // One that is missing for a moment, while the list loads, stays chosen.
         let keep = found.is_none() && self.step_by == 0 && !self.mid_id.is_empty();
         let at = match found { Some(i) => i, None if self.lit => self.mid_at.min(n - 1), None => start.min(n - 1) };
-        let at = (at as i64 + std::mem::take(&mut self.step_by)).rem_euclid(n as i64) as usize;
+        self.spun = std::mem::take(&mut self.step_by);
+        let at = (at as i64 + self.spun).rem_euclid(n as i64) as usize;
         if self.lit { if !keep { self.mid_id = all[at].0.clone(); } all[at].1.lit = true; }
         self.mid_at = at;
         let show = n.min(self.room());
@@ -471,11 +507,6 @@ impl Mon {
     fn copied(&mut self, e: &Env) -> Vec<(String, Look)> {
         let l: Vec<_> = match &e.clips {
             Value::Array(a) if a.is_empty() => vec![("none".into(), pill(vec![Item::new(Kind::Text, "@clip", "Nothing copied yet")], 200.0))],
-            Value::Array(a) => a.iter().map(|c| {
-                let s = |k: &str| c[k].as_str().unwrap_or("");
-                let i = if c["picture"] == true { Item { at: 38, ..Item::new(Kind::Cover, &format!("clip:{}", c["id"]), "Picture").note(format!("{}  {}", s("text"), s("size"))) } } else { Item::new(Kind::Text, "", s("text")) };
-                (format!("c{}", c["id"]), pill(vec![i.act(":clip", c["id"].clone())], 240.0))
-            }).collect(),
             Value::String(why) => vec![("none".into(), pill(vec![Item { warn: true, ..Item::new(Kind::Text, "@clip", "No history").note(why.clone()) }], 200.0))],
             _ => return vec![],
         };
@@ -576,7 +607,11 @@ impl Mon {
     }
 
     fn step(&mut self, dt: f64) -> bool {
-        let mut busy = false;
+        let mut busy = self.shake > 0.0;
+        self.shake = (self.shake - dt).max(0.0);
+        let nap = if self.sleepy { (self.nap + dt).min(NAP) } else { (self.nap - 8.0 * dt).max(0.0) };
+        busy |= nap != self.nap;
+        self.nap = nap;
         // The tip of the tail follows the rest of it, a little late and a little too far.
         self.s[TIP].t = self.s[W].c;
         for k in 0..N { busy |= self.s[k].step(match k { B => 46.0, M => 13.0, D => 16.0, W => 11.0, TIP => 12.0, G => if self.s[G].t > 0.0 { 9.0 } else { 20.0 }, PROP.. => 16.0, _ => self.om }, match k { G => if self.s[G].t > 0.0 { 1.5 } else { 2.0 }, W => 0.45, TIP => 0.6, PROP.. => 1.1, _ => 2.0 }, dt, match k { B | PROP.. => 0.02, W | TIP => 0.04, G => 0.001, P1..=D => 0.002, _ => 0.05 }); }
@@ -602,7 +637,7 @@ impl Mon {
             let (x0, y0) = ((cx - q).max(0.0).floor(), (cy - q).max(0.0).floor());
             let (x1, y1) = ((cx + q).min(self.w), (cy + q).min(self.h));
             self.org = (x0, y0);
-            self.fan = Some(Surf::new(&e.g, Id(self.id, Part::Fan, e.serial()), &self.out, Some((x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32)), self.open));
+            self.fan = Some(Surf::new(&e.g, Id(self.id, Part::Fan, e.serial()), &self.out, Some((x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32)), self.open && !e.locked));
             self.touch(e);
             return;
         }
@@ -615,7 +650,7 @@ impl Mon {
         let done = !shown && self.pieces.is_empty() && [P1, P2, P3, P4, P5].iter().all(|k| self.s[*k].c == 0.0);
         if let Some(mut f) = self.fan.take() {
             if !done {
-                let ok = f.paint(&e.g, self.scale, moving, None, |cr| self.draw_fan(cr, e));
+                let ok = f.paint(&e.g, self.scale, moving, None, |cr| { cr.translate(self.sway(), 0.0); self.draw_fan(cr, e) });
                 self.waiting = ok && moving;
                 self.dirty = !ok;
                 self.fan = Some(f);
@@ -641,15 +676,18 @@ impl Mon {
         if moving && !self.waiting { e.later(self.id, 16, T::Again); }
         self.count(begin);
     }
+    /// Shakes its head, with the card: that was wrong, or the card wants an answer first.
+    pub fn nope(&mut self) { self.shake = SHAKE; self.dirty = true; }
+    fn sway(&self) -> f64 { 6.0 * self.shake / SHAKE * ((SHAKE - self.shake) * 2.0 * PI * 7.0).sin() }
     fn count(&mut self, t: Instant) { self.frames += 1; self.cost += t.elapsed().as_secs_f64() * 1000.0; }
     /// The dot at rest or on the move. Moving it only sends a new position, the picture stays the same.
     fn draw_small(&mut self, e: &Env, frame: bool) -> bool {
         let Some(mut d) = self.dot.take() else { return false };
         let at = (self.s[X].c.round() as i32 - BOX / 2, self.s[Y].c.round() as i32 - BOX / 2);
         let moved = at != self.posted;
-        if moved { d.ls.set_margin(at.1, 0, 0, at.0); self.posted = at; }
+        if moved { d.shift(at.0, at.1); self.posted = at; }
         let tail = if e.cat() { [self.s[W].c, self.s[TIP].c, self.tail(), self.s[PROP].c, self.s[PROP + 1].c, self.s[PROP + 2].c] } else { [0.0; 6] }.map(|v| (v * 100.0).round() as i32);
-        let look = (self.s[R..=B].iter().map(|s| (s.c * 20.0).round() as i32).chain(tail).chain([e.drain().unwrap_or(-1) as i32, (self.s[G].c * 2000.0).round() as i32]).collect::<Vec<_>>(), self.label(e), e.theme.age * 2 + self.red(e) as u32);
+        let look = (self.s[R..=B].iter().map(|s| (s.c * 20.0).round() as i32).chain(tail).chain([(self.nap * 100.0) as i32, e.drain().unwrap_or(-1) as i32, (self.s[G].c * 2000.0).round() as i32]).collect::<Vec<_>>(), self.label(e), e.theme.age * 2 + self.red(e) as u32);
         let mut sent = true;
         if look != self.drawn {
             if !self.held { d.region(&e.g, &[self.spot_box(e)]); }
@@ -683,7 +721,29 @@ impl Mon {
     pub fn tail(&self) -> f64 { ((self.w / 2.0 + 60.0 - self.s[X].c) / 30.0).clamp(-1.0, 1.0) }
     /// The cat moves its tail. The spring lets it swing out.
     pub fn wag(&mut self, e: &Env) { if e.cat() && !e.asleep { self.s[W].v = 8.0; self.dirty = true; } }
+    /// Three z rise from its head, one after another, and stay until it wakes up. They are drawn as lines, never as text that changes its size.
+    fn snore(&self, cr: &Context, e: &Env, cx: f64, cy: f64) {
+        if self.nap <= 0.0 { return; }
+        let (t, g, to) = (&e.theme, self.zoom(e), if self.tail() < 0.0 { -1.0 } else { 1.0 });
+        let at = match e.face() { "soft_cat" => [(39.0, -24.0), (45.0, -33.0), (39.0, -44.0)], f if f.contains("cat") => [(29.0, -24.0), (36.0, -33.0), (31.0, -44.0)], _ => [(22.0, -20.0), (29.5, -27.0), (25.0, -36.5)] };
+        let _ = cr.save();
+        cr.translate(cx, cy); cr.scale(g, g);
+        cr.set_line_cap(cairo::LineCap::Round); cr.set_line_join(cairo::LineJoin::Round);
+        for (n, (x, y)) in at.into_iter().enumerate() {
+            let p = ((self.nap - 0.3 - n as f64 * 0.7) / 1.1).clamp(0.0, 1.0);
+            if p == 0.0 { continue }
+            let up = 1.0 - (1.0 - p).powi(3);
+            let r = (1.9 + 0.75 * n as f64) * (0.5 + 0.5 * up);
+            let (x, y) = (to * (x + 2.0 * (up * PI).sin()), y + 9.0 * (1.0 - up));
+            for (w, c) in [(3.4, t.solid), (1.5, t.ink)] {
+                cr.new_path(); cr.move_to(x - r, y - r); cr.line_to(x + r, y - r); cr.line_to(x - r, y + r); cr.line_to(x + r, y + r);
+                cr.set_line_width(w); cr.set_source_rgba(c.0, c.1, c.2, p); let _ = cr.stroke();
+            }
+        }
+        let _ = cr.restore();
+    }
     fn draw_dot(&self, cr: &Context, e: &Env, cx: f64, cy: f64) {
+        self.snore(cr, e, cx, cy);
         let (s, t) = (|k: usize| self.s[k].c, &e.theme);
         // While the computer runs on its battery, a coloured edge shows how that is doing.
         let shine = e.drain().filter(|_| s(R) > 20.0).map(|n| charge(t, n as f64));
@@ -758,7 +818,7 @@ impl Mon {
         let put = |labels: &mut Labels, l: &str, (x, y): (f64, f64), size: f64, now: f64, c: Rgb| { let px = (size * full * 8.0).round() / 8.0; if now > 0.5 { labels.put(cr, &t.font, l, (cx + x * g, cy + y * g), px, now * g / px, self.scale, c); } };
         let out = wall::time(face);
         // On the bare wallpaper a dark copy behind it keeps the text readable.
-        let bare = |labels: &mut Labels, l: &str, (x, y): (f64, f64), size: f64, now: f64, c: Rgb| { put(labels, l, (x + 0.5, y + 0.6), size, now, t.solid); put(labels, l, (x, y), size, now, c); };
+        let bare = |labels: &mut Labels, l: &str, (x, y): (f64, f64), size: f64, now: f64, c: Rgb| { if !e.scene() { put(labels, l, (x + 0.5, y + 0.6), size, now, t.solid); } put(labels, l, (x, y), size, now, c); };
         match out {
             Some((y, big)) => { let big = if l.chars().count() > 5 { big * 0.62 } else { big }; bare(&mut labels, l, (at.0 * (1.0 - k), at.1 + (y - at.1) * k), big, px + (big - px) * k, t.ink) }
             None if px <= 2.0 => {}

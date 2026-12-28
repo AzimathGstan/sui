@@ -1,0 +1,3 @@
+#!/bin/bash
+# stands in for the real one, which must never start from a test
+echo hyprlock >> "$T/other.log"

@@ -1,10 +1,10 @@
 //! Holds the state, runs actions, answers the socket, and keeps the drawing side alive.
-use crate::{actions::{self, Risk}, apps, audio, bus, clip, config, hypr::Hypr, polkit::{self, Gate}, util::*};
+use crate::{actions::{self, Risk}, apps, audio, bus, clip, config, hypr::Hypr, lock, polkit::{self, Gate}, util::*};
 use serde_json::{json, Map, Value};
 use std::{collections::{HashMap, VecDeque}, io::{Read, Write}, os::{fd::AsRawFd, unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}, process::CommandExt}},
     process::{Child, Command, Stdio}, sync::mpsc::{channel, Receiver, Sender}, time::{Duration, Instant, SystemTime}};
 
-pub enum Msg { Set(&'static str, Value), Done(u64, Result<Value, String>), Gate(Gate), GateGone(String), Tried(u64, Result<(), String>) }
+pub enum Msg { Set(&'static str, Value), Done(u64, Result<Value, String>), Gate(Gate), GateGone(String), Tried(u64, Result<(), String>), Opened(Result<(), String>) }
 #[derive(Clone)]
 pub struct Link(Sender<Msg>, Wake);
 impl Link { pub fn send(&self, m: Msg) { let _ = self.0.send(m); self.1.wake(); } }
@@ -22,12 +22,20 @@ edit) if command -v swappy >/dev/null; then swappy -f "$f"; else satty -f "$f"; 
 save) d=$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME/Pictures")/Screenshots; n=Screenshot_$(date +%Y-%m-%d_%H.%M.%S).png
 if mkdir -p "$d" && cp "$f" "$d/$n"; then notify-send -a Screenshot -t 5000 "Screenshot saved" "Screenshots/$n"; else notify-send -a Screenshot "The screenshot could not be saved" "$d"; fi;;
 esac"#;
+/// The screen is locked. `back` is where the windows are, `calls` wait until it is really locked, and `due` is when the dot has to have answered.
+/// The guard is a small shell that starts sui again if it dies now, because only a running sui can open this lock.
+/// `heir` is the setting of the person that is changed for this time, see `Hypr::heir`.
+struct Held { heir: bool, back: Value, calls: Vec<u64>, due: Option<Instant>, guard: Option<Child> }
+/// The usual lock program, for when the dot cannot do it.
+const OTHER_LOCK: &str = "pidof hyprlock || exec hyprlock";
 const MINUTE: Duration = Duration::from_secs(60);
+/// Hyprland itself may take five seconds to say that the screen is locked.
+const ANSWER: Duration = Duration::from_secs(7);
 struct Daemon {
     state: Map<String, Value>, hypr: Option<Hypr>, clients: HashMap<u64, Client>, waiting: HashMap<u64, (u64, Value)>, next: u64, asks: Vec<Ask>,
     audio: (Sender<audio::Cmd>, Wake), bus: (Sender<(u64, bus::Cmd)>, Wake), log: Option<std::fs::File>, cpu: (u64, u64), locks: VecDeque<Lock>, link: Link,
     /// The person's own window edges, while the avatar has replaced them.
-    edges: Option<[String; 2]>,
+    edges: Option<[String; 2]>, held: Option<Held>,
 }
 const LIMIT: usize = 1 << 20;
 
@@ -111,6 +119,68 @@ impl Daemon {
         self.show_lock();
         Ok(json!(true))
     }
+    /// Where it is written that the screen is locked, for a sui that starts after a crash. It goes with the session.
+    fn mark() -> std::path::PathBuf { socket_path().with_extension("lock") }
+    /// Slides the windows away and lets the dot lock the screen. The answer comes when it is locked.
+    fn lock(&mut self, token: u64, now: bool) -> Option<Result<Value, String>> {
+        if let Some(h) = &mut self.held {
+            if h.due.is_none() { return Some(Ok(json!(true))); }
+            if self.state["lock"]["phase"] == "off" { return Some(Err("it is just being unlocked".into())); }
+            h.calls.push(token);
+            return None;
+        }
+        if !self.clients.values().any(|c| c.sub) || self.hypr.is_none() { return Some(spawn("sh", &["-c", OTHER_LOCK])); }
+        if Command::new("pidof").arg("hyprlock").stdout(Stdio::null()).status().is_ok_and(|s| s.success()) { return Some(Ok(json!(true))); }
+        // Nobody can answer these now.
+        while !self.locks.is_empty() { self.end_lock(0, Err("the screen was locked")); }
+        for a in std::mem::take(&mut self.asks) { self.settle(a, -1, false); }
+        self.show_asks();
+        let t = crate::ui::clock();
+        self.hold(json!({ "since": format!("{:02}:{:02}", t.tm_hour, t.tm_min), "back": Value::Null, "heir": self.hypr.as_ref().unwrap().has_heir() }), now);
+        if !now {
+            let back = self.hypr.as_ref().unwrap().aside(&self.state["desktop"]);
+            let _ = std::fs::write(Self::mark(), json!({ "since": self.state["lock"]["since"], "back": back, "heir": self.held.as_ref().unwrap().heir }).to_string());
+            self.held.as_mut().unwrap().back = back;
+        }
+        self.held.as_mut().unwrap().calls.push(token);
+        None
+    }
+    fn hold(&mut self, m: Value, quick: bool) {
+        let _ = std::fs::write(Self::mark(), m.to_string());
+        if let Some(h) = &self.hypr { h.heir(true); h.above_lock(true); }
+        let guard = exe().ok().and_then(|e| Command::new("sh").args(["-c", "read -r _ || { sleep 1; exec \"$0\" daemon; }"]).arg(e).stdin(Stdio::piped()).process_group(0).spawn().map_err(|e| eprintln!("sui: the guard of the lock: {e}")).ok());
+        self.held = Some(Held { heir: m["heir"] != false, back: m["back"].clone(), calls: vec![], due: Some(Instant::now() + ANSWER), guard });
+        self.set("lock", json!({ "phase": "on", "quick": quick, "since": m["since"], "busy": false, "note": "" }));
+    }
+    fn say_lock(&mut self, phase: &str, busy: bool, note: &str) { let mut l = self.state["lock"].clone(); (l["phase"], l["busy"], l["note"]) = (json!(phase), json!(busy), json!(note)); self.set("lock", l); }
+    /// The password of the person, typed at the lock. Like the others it is never written down.
+    fn try_lock(&mut self, p: &str) -> Result<Value, String> {
+        let l = &self.state["lock"];
+        if l["phase"] != "on" || p.is_empty() { return Err("there is nothing to unlock".into()); }
+        if l["busy"] == true { return Err("still checking the last one".into()); }
+        let (p, link) = (p.to_string(), self.link.clone());
+        std::thread::Builder::new().stack_size(256 * 1024).spawn(move || link.send(Msg::Opened(lock::check(&p)))).map_err(|e| e.to_string())?;
+        self.say_lock("on", true, "");
+        Ok(json!(true))
+    }
+    /// The screen is open again: the windows come back.
+    fn end_held(&mut self) {
+        let Some(mut h) = self.held.take() else { return };
+        let _ = std::fs::remove_file(Self::mark());
+        if let Some(mut g) = h.guard.take() { if let Some(mut i) = g.stdin.take() { let _ = i.write_all(b"\n"); } std::thread::spawn(move || g.wait()); }
+        if let Some(y) = &self.hypr { y.above_lock(false); y.heir(h.heir); y.back(&h.back, &self.state["desktop"]); }
+        for t in h.calls { self.finish(t, Err("the screen was not locked".into())); }
+        self.refresh();
+        self.set("lock", Value::Null);
+    }
+    /// The dot cannot lock, or another program already has.
+    fn other_lock(&mut self) {
+        let calls = self.held.as_mut().map(|h| std::mem::take(&mut h.calls)).unwrap_or_default();
+        eprintln!("sui: the dot could not lock the screen, trying hyprlock");
+        self.end_held();
+        let r = spawn("sh", &["-c", OTHER_LOCK]);
+        for t in calls { self.finish(t, r.clone()); }
+    }
     /// Gives the windows the edges of the avatar, or their own ones back. Nothing is written to Hyprland's files.
     fn dress(&mut self) {
         let Some(h) = &self.hypr else { return };
@@ -154,6 +224,7 @@ impl Daemon {
         let Some(a) = actions::find(id) else { return Some(Err(format!("no action called \"{id}\""))) };
         if let Err(e) = a.check(args) { return Some(Err(e)); }
         if who == "agent" && id == "dot.answer" { return Some(Err("only the person at the screen can answer".into())); }
+        if self.held.is_some() && (who == "agent" && a.risk == Risk::Destructive || id == "dot.pick") { return Some(Err("the screen is locked, so nobody can answer".into())); }
         if who == "agent" && a.risk == Risk::Destructive {
             if self.asks.len() >= 3 { return Some(Err("too many open questions".into())); }
             if !self.clients.values().any(|c| c.sub) { return Some(Err("nobody can approve this, because the dot is not running".into())); }
@@ -223,6 +294,7 @@ impl Daemon {
                 self.cast(&json!({ "event": "dot", "do": "open", "what": what }));
                 return Some(Ok(json!(true)));
             }
+            "system.lock" => return self.lock(token, args["now"] == true),
             "theme.set_avatar" => { let r = config::change("avatar_theme", args["on"].clone()); if r.is_ok() { self.reload(); } return Some(r.map(|_| json!(true))); }
             "dot.set_face" => { let r = config::change("face", json!(t("name"))); if r.is_ok() { self.reload(); } return Some(r.map(|_| json!(true))); }
             "dot.toggle" | "dot.close" => { self.cast(&json!({ "event": "dot", "do": &id[4..] })); return Some(Ok(json!(true))); }
@@ -241,7 +313,6 @@ impl Daemon {
                 spawn("xdg-open", &[&format!("{}{q}", conf("search"))])
             }
             "screen.capture" => spawn("sh", &["-c", SHOT]),
-            "system.lock" => spawn("sh", &["-c", "pidof hyprlock || exec hyprlock"]),
             "system.sleep" => spawn("systemctl", &["suspend"]),
             "system.log_out" => desk()?.exit(),
             "system.restart" => spawn("systemctl", &["reboot"]),
@@ -285,6 +356,10 @@ impl Daemon {
                 return;
             }
             "unlock" => self.unlock(&v["lock"], v["password"].as_str(), v["tick"].as_bool()),
+            // These three come from the dot. None of them opens the lock without the password.
+            "open_lock" => self.try_lock(v["password"].as_str().unwrap_or("")),
+            "locked" => { if let Some(h) = &mut self.held { if self.state["lock"]["phase"] == "on" { h.due = None; } if let Some(y) = &self.hypr { y.heir(false); } for t in std::mem::take(&mut h.calls) { self.finish(t, Ok(json!(true))); } } Ok(json!(true)) }
+            "lock_over" => match v["failed"] == true { true => { self.other_lock(); Ok(json!(true)) } false if self.state["lock"]["phase"] == "off" => { self.end_held(); Ok(json!(true)) } _ => Err("the password comes first".into()) },
             o => Err(format!("unknown operation \"{o}\", use list, get, call or subscribe")),
         };
         self.answer(client, &v["id"], r);
@@ -321,7 +396,7 @@ impl Client {
 }
 
 fn start_ui() -> Option<Child> {
-    let mut c = Command::new(std::env::current_exe().ok()?);
+    let mut c = Command::new(exe().ok()?);
     c.arg("ui").stdin(Stdio::null());
     unsafe { c.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
     c.spawn().map_err(|e| eprintln!("sui: cannot start the dot: {e}")).ok()
@@ -353,9 +428,9 @@ pub fn run(ui: bool) -> Res<()> {
     { let (l, w) = (link.clone(), bw.clone()); small().name("bus".into()).spawn(move || bus::run(l, brx, w, ui))?; }
     { let l = link.clone(); small().name("camera".into()).spawn(move || crate::camera::run(l))?; }
 
-    let mut d = Daemon { state: Map::new(), hypr: Hypr::new(), clients: HashMap::new(), waiting: HashMap::new(), next: 0, asks: vec![], audio: (atx, aw), bus: (btx, bw), log: None, cpu: (0, 0), locks: VecDeque::new(), link, edges: None };
+    let mut d = Daemon { state: Map::new(), hypr: Hypr::new(), clients: HashMap::new(), waiting: HashMap::new(), next: 0, asks: vec![], audio: (atx, aw), bus: (btx, bw), log: None, cpu: (0, 0), locks: VecDeque::new(), link, edges: None, held: None };
     d.reload();
-    for k in ["audio", "media", "network", "bluetooth", "unlock"] { d.set(k, Value::Null); }
+    for k in ["audio", "media", "network", "bluetooth", "unlock", "lock"] { d.set(k, Value::Null); }
     for k in ["asks", "tray", "windows", "microphone", "camera"] { d.set(k, json!([])); }
     d.set("desktop", json!({ "monitors": [] }));
     d.set("notifications", json!({ "mine": false, "list": [] }));
@@ -366,6 +441,10 @@ pub fn run(ui: bool) -> Res<()> {
     d.refresh();
     let mut events = d.hypr.as_ref().and_then(Hypr::events);
     let (mut evbuf, inotify) = (Vec::new(), watch_config());
+    // The session ended while the screen was locked. There is nothing left to guard.
+    if d.hypr.is_none() && std::fs::remove_file(Daemon::mark()).is_ok() { let _ = std::fs::remove_file(&path); return Ok(()); }
+    // It stopped while the screen was locked. The lock is still there, and only a sui that takes it over can open it.
+    if let Some(m) = std::fs::read_to_string(Daemon::mark()).ok().filter(|_| ui && d.hypr.is_some()) { d.hold(serde_json::from_str(&m).unwrap_or(Value::Null), true); }
     let mut child = if ui { start_ui() } else { None };
     let (mut started, mut restart, mut title_due): (Instant, Option<Instant>, Option<Instant>) = (Instant::now(), None, None);
     let mut quick = 0u32;
@@ -378,7 +457,7 @@ pub fn run(ui: bool) -> Res<()> {
         let mut fds = vec![wake.fd(), listener.as_raw_fd(), events.as_ref().map_or(-1, |e| e.as_raw_fd()), inotify.unwrap_or(-1)];
         fds.extend(ids.iter().map(|i| d.clients[i].s.as_raw_fd()));
         let stuck = d.clients.values().any(|c| !c.out.is_empty()).then(|| Instant::now() + Duration::from_millis(50));
-        let next = [restart, title_due, stuck, d.asks.iter().map(|a| a.until).min(), d.locks.front().and_then(|l| l.until).map(|u| u.0)].into_iter().flatten().min().map(|t| t.saturating_duration_since(Instant::now()));
+        let next = [restart, title_due, stuck, d.asks.iter().map(|a| a.until).min(), d.locks.front().and_then(|l| l.until).map(|u| u.0), d.held.as_ref().and_then(|h| h.due)].into_iter().flatten().min().map(|t| t.saturating_duration_since(Instant::now()));
         let ready = poll(&fds, next);
         if ready[0] { wake.drain(); }
         while let Ok(m) = rx.try_recv() { match m {
@@ -391,6 +470,11 @@ pub fn run(ui: bool) -> Res<()> {
                     None => { d.next += 1; d.locks.push_back(Lock { id: d.next, gate, note, busy: false, tries: 0, until: None }) }
                 }
                 d.show_lock();
+                if d.held.is_some() { d.end_lock(d.locks.len() - 1, Err("the screen is locked")); }
+            }
+            Msg::Opened(r) => {
+                d.write_log("person", "unlock", &json!({}), &r.clone().map(|_| Value::Null));
+                match r { Ok(()) => { if let Some(h) = &mut d.held { h.due = Some(Instant::now() + ANSWER); } d.say_lock("off", false, "") } Err(e) => d.say_lock("on", false, &e) }
             }
             Msg::GateGone(k) => if let Some(i) = d.locks.iter().position(|l| l.gate.cookie == k) { let r = if d.locks[i].busy && d.locks[i].gate.extra.is_some() { Ok(()) } else { Err("the program gave up") }; d.end_lock(i, r) },
             Msg::Tried(id, r) => if let Some(i) = d.locks.iter().position(|l| l.id == id) { match r {
@@ -407,13 +491,13 @@ pub fn run(ui: bool) -> Res<()> {
             let text = String::from_utf8_lossy(&evbuf[..end]).into_owned();
             evbuf.drain(..end);
             let names: Vec<&str> = text.lines().filter_map(|l| l.split(">>").next()).collect();
-            if names.contains(&"configreloaded") { if let Some(h) = &d.hypr { h.rules(); } d.edges = None; d.dress(); }
+            if names.contains(&"configreloaded") { if let Some(h) = &d.hypr { h.rules(); if let Some(l) = &d.held { h.above_lock(true); h.heir(l.due.is_some()); } } d.edges = None; d.dress(); }
             const NOW: &[&str] = &["workspacev2", "focusedmonv2", "openwindow", "closewindow", "movewindowv2", "fullscreen", "activewindowv2", "monitoraddedv2", "monitorremovedv2", "moveworkspacev2", "destroyworkspacev2", "activespecialv2", "pin"];
             if names.iter().any(|n| NOW.contains(n)) { title_due = None; d.refresh(); }
             // Some programs change their title many times a second.
             else if names.contains(&"windowtitlev2") { title_due.get_or_insert(Instant::now() + Duration::from_secs(1)); }
             // The compositor is gone, and the desktop with it.
-            if gone { let _ = std::fs::remove_file(&path); return Ok(()); }
+            if gone { d.hypr = None; d.end_held(); let _ = std::fs::remove_file(&path); return Ok(()); }
         }
         if ready[3] { let mut b = [0u8; 4096]; while unsafe { libc::read(inotify.unwrap(), b.as_mut_ptr().cast(), 4096) } > 0 {} d.reload(); }
         for (i, id) in ids.iter().enumerate() {
@@ -434,11 +518,14 @@ pub fn run(ui: bool) -> Res<()> {
         let now = Instant::now();
         while let Some(i) = d.asks.iter().position(|a| a.until <= now) { let a = d.asks.remove(i); d.show_asks(); d.settle(a, -1, false); }
         if d.locks.front().is_some_and(|l| l.until.is_some_and(|u| u.0 <= now)) { d.end_lock(0, Err("nobody answered in time")); }
+        // The dot does not answer. A fresh one takes the lock over.
+        if let Some(h) = d.held.as_mut().filter(|h| h.due.is_some_and(|t| t <= now)) { h.due = Some(now + ANSWER); if let Some(c) = &mut child { let _ = c.kill(); } }
         if title_due.is_some_and(|t| t <= now) { title_due = None; d.refresh(); }
         if child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) {
             child = None;
             quick = if started.elapsed() < Duration::from_secs(5) { quick + 1 } else { 0 };
             eprintln!("sui: the dot stopped, starting it again");
+            if d.held.is_some() { if quick >= 4 { d.other_lock(); } else { d.held.as_mut().unwrap().due = Some(now + ANSWER); if let Some(h) = &d.hypr { h.heir(true); } } }
             restart = Some(now + Duration::from_millis(200u64 << quick.min(8)));
         }
         if restart.is_some_and(|t| t <= now) { restart = None; started = now; child = start_ui(); }

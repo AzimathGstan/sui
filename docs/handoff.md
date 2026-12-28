@@ -20,13 +20,17 @@ Built last, asked for by the user on 2026-12-28 and running on their first compu
 10. The battery row empties from the top whichever way the fan opens, and cards keep clear of the cats.
 11. The bubbles of the chat have tips and the avatar listens while you type. New, not judged by the user yet.
 12. All of this is on the branch `nightly` (tag `nightly-2026-12-28`), not on `main`, because the user has not tried it yet.
-13. Password cards with a lock, the picker for sharing the screen (`share_test`, with the real portal) and the message after a screenshot. The picker needs this in `~/.config/hypr/xdph.conf`, with the full path, and a new start of `xdg-desktop-portal-hyprland`:
+13. `python3 tools/try.py` leads the user through what only a person can judge, and writes their answers to `~/.local/state/sui/feedback.md`. When they say "read my feedback", read that file. It is private and stays out of the repo.
+14. Password cards with a lock, the picker for sharing the screen (`share_test`, with the real portal) and the message after a screenshot. The picker needs this in `~/.config/hypr/xdph.conf`, with the full path, and a new start of `xdg-desktop-portal-hyprland`:
 
     ```
     screencopy {
         custom_picker_binary = /path/to/sui
     }
     ```
+
+15. **The lock screen** (`src/lock.rs`, `lock_test`), asked for on 2026-12-28. Not tried with the user's real password yet: `python3 tools/try.py lock` checks it once before it locks. `~/.config/hypr/hypridle.conf` still starts `hyprlock` after 5 minutes and before suspend. The user approved the plan in which that changes only after their own try, so ask then. No key locks yet: Super + L is a layout key of theirs.
+16. From their feedback of the same day: the clipboard is a list, lists that turn keep their direction and slide in at the ends, password cards stay open and shake, the shadow of the wall clock is softer. Known and not fixed: on a monitor that is rotated, the dot takes its own fur for content and hops every few seconds (`busy` gets the picture unrotated).
 
 Before that, on 2026-12-26: the cats react (microphone, camera, and the headphones we added), the battery is the background of the Wi-Fi row with a coloured edge on the avatar, and the dot goes to the right side first.
 

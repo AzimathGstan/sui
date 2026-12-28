@@ -374,15 +374,22 @@ fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<u
                 let sel = i.kind == Kind::Sel;
                 let l0 = text(cr, &t.font, &i.note, 13.0, 1, Fit::Free);
                 let nw = if i.note.is_empty() { 0.0 } else { size(&l0).0 + 10.0 };
-                let left = if i.icon.is_empty() { 10.0 } else { 37.0 };
+                // A copied picture shows itself. `at` is how many lines the text may have.
+                let pic = i.icon.starts_with("clip:");
+                let left = if pic { 60.0 } else if i.icon.is_empty() { 10.0 } else { 37.0 };
                 let l = text(cr, &t.font, &i.text, 15.0, if sel { 2 } else { 0 }, Fit::Wrap(room - left - 10.0 - nw));
-                l.set_height(-2);
+                l.set_height(-(if i.at > 0 { i.at as i32 } else { 2 }));
                 let (w, h) = size(&l);
-                let rh = (h + 8.0).max(38.0);
+                let rh = (h + if i.at > 1 { 16.0 } else { 8.0 }).max(if pic { 50.0 } else { 38.0 });
                 if draw {
                     if sel || on { round(cr, 6.0, y, room, rh, [13.0; 4]); ink(cr, if sel { t.ink } else { t.hover }); let _ = cr.fill(); }
                     let c = if sel { t.solid } else { t.ink };
-                    if !i.icon.is_empty() { icon(cr, ic, &i.icon, 24.5, y + rh / 2.0, 18.0, c); }
+                    if pic {
+                        let _ = cr.save();
+                        round(cr, 11.0, y + 5.0, 40.0, 40.0, [9.0; 4]); cr.clip();
+                        match ic.thumb(&i.icon) { Some(s) => { cr.translate(11.0, y + 5.0); let k = 40.0 / s.width() as f64; cr.scale(k, k); if cr.set_source_surface(s, 0.0, 0.0).is_ok() { let _ = cr.paint(); } } None => { ink(cr, t.hover); let _ = cr.paint(); } }
+                        let _ = cr.restore();
+                    } else if !i.icon.is_empty() { icon(cr, ic, &i.icon, 24.5, y + rh / 2.0, 18.0, c); }
                     put(cr, &l, 6.0 + left, y + rh / 2.0 - h / 2.0, c);
                     if nw > 0.0 { let (w, h) = size(&l0); put(cr, &l0, 6.0 + room - 10.0 - w, y + rh / 2.0 - h / 2.0, mix(c, if sel { t.ink } else { t.solid }, 0.3)); }
                 }

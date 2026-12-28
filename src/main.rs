@@ -13,6 +13,7 @@ mod hypr;
 mod icons;
 mod keyring;
 mod launcher;
+mod lock;
 mod paint;
 mod polkit;
 mod props;
@@ -38,6 +39,7 @@ fn main() {
         _ if picker.is_some() => client::share(&picker.unwrap_or_default(), !args.is_empty()),
         Some("daemon") => daemon::run(!args.iter().any(|a| a == "--no-ui")),
         Some("ui") => ui::run(),
+        Some("check-password") => std::process::exit(lock::helper()),
         Some("mcp") => client::mcp(),
         Some(other) => client::run(other, &args[1..]),
         None => client::run("help", &[]),

@@ -4,6 +4,8 @@ use serde_json::{json, Value};
 use std::{io::{Read, Write}, os::unix::net::UnixStream, path::PathBuf, time::Duration};
 
 pub struct Hypr { dir: PathBuf }
+/// Workspaces nobody uses, one per monitor, for the time the screen is locked.
+const ASIDE: i64 = 9001;
 
 /// A Lua string literal that is safe for any content.
 fn lua(s: &str) -> String {
@@ -101,6 +103,37 @@ impl Hypr {
     pub fn set_edges(&self, c: &[String; 2]) -> Result<Value, String> {
         let f = |s: &String| if s.starts_with('{') { s.clone() } else { lua(s) };
         self.eval(&format!("hl.config({{ general = {{ col = {{ active_border = {}, inactive_border = {} }} }} }})", f(&c[0]), f(&c[1])))
+    }
+    /// Slides every monitor that shows something to an empty workspace, and tells which ones to go back to.
+    pub fn aside(&self, desktop: &Value) -> Value {
+        let mut l: Vec<&Value> = desktop["monitors"].as_array().into_iter().flatten().collect();
+        l.sort_by_key(|m| m["focused"] == true);
+        let (mut code, mut back) = (String::new(), vec![]);
+        for (i, m) in l.iter().enumerate() {
+            let (name, id) = (lua(m["name"].as_str().unwrap_or("")), m["active"].as_i64().unwrap_or(0));
+            if m["empty"] != true && id > 0 { code += &format!("hl.dispatch(hl.dsp.focus({{ monitor = {name} }})) hl.dispatch(hl.dsp.focus({{ workspace = {} }})) ", ASIDE + i as i64); back.push(json!([m["name"], id])); }
+            else if m["focused"] == true && !back.is_empty() { code += &format!("hl.dispatch(hl.dsp.focus({{ monitor = {name} }}))"); }
+        }
+        if !back.is_empty() { if let Err(e) = self.eval(&code) { eprintln!("sui: sliding the windows away: {e}"); } }
+        json!({ "spaces": back, "focus": l.last().filter(|m| m["focused"] == true).map(|m| &m["name"]) })
+    }
+    /// The way back. A monitor that was unplugged in the meantime is left out.
+    pub fn back(&self, to: &Value, desktop: &Value) {
+        let here = |n: &Value| desktop["monitors"].as_array().into_iter().flatten().any(|m| m["name"] == *n);
+        let name = |n: &Value| lua(n.as_str().unwrap_or(""));
+        let mut code: String = to["spaces"].as_array().into_iter().flatten().filter(|s| here(&s[0])).map(|s| format!("hl.dispatch(hl.dsp.focus({{ monitor = {} }})) hl.dispatch(hl.dsp.focus({{ workspace = {} }})) ", name(&s[0]), s[1].as_i64().unwrap_or(1))).collect();
+        if code.is_empty() { return; }
+        if here(&to["focus"]) { code += &format!("hl.dispatch(hl.dsp.focus({{ monitor = {} }}))", name(&to["focus"])); }
+        if let Err(e) = self.eval(&code) { eprintln!("sui: going back to the windows: {e}"); }
+    }
+    /// Whether a new lock program may take over from one that is there. sui needs it after a crash of its own, and at no other time: `hypridle`
+    /// starts `hyprlock` after a while, and that would push a healthy lock aside. Nothing is written to Hyprland's files.
+    pub fn heir(&self, on: bool) { if let Err(e) = self.eval(&format!("hl.config({{ misc = {{ allow_session_lock_restore = {on} }} }})")) { eprintln!("sui: lock setting: {e}"); } }
+    pub fn has_heir(&self) -> bool { let v = self.json("getoption misc:allow_session_lock_restore"); v["bool"] == true || v["int"].as_i64().unwrap_or(0) != 0 }
+    /// The dot is drawn and clicked above the lock, and the wallpaper is drawn there, but only while the lock is ours. Above another lock program it would be a hole.
+    pub fn above_lock(&self, on: bool) {
+        let rule = |name: &str, what: &str, n: i32| format!("hl.layer_rule({{ name = \"{name}\", match = {{ namespace = \"{what}\" }}, above_lock = {} }}) ", if on { n } else { 0 });
+        if let Err(e) = self.eval(&(rule("sui-lock", "sui-(dot|fan)", 2) + &rule("sui-lock-wallpaper", "sui-wallpaper", 1))) { eprintln!("sui: lock rule: {e}"); }
     }
     pub fn exit(&self) -> Result<Value, String> { self.eval("hl.dispatch(hl.dsp.exit())") }
     /// sui animates itself, so its layers must not fade in as well. This lasts until Hyprland reloads and touches no file.

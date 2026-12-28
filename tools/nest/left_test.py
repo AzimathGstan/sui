@@ -36,7 +36,7 @@ opn();alt('z');time.sleep(.6);shot('y_power');key('Escape');time.sleep(.2);key('
 opn();key('Tab','Tab');time.sleep(.2);shot('y_tab');closed();f.terminate()
 # H, J, K and L are arrows too
 opn();alt('v');time.sleep(.6);v=lvl();typ('j');ok('J turns the volume down, K up',wait(lambda:lvl()==v-5),(v,lvl()));typ('kk');wait(lambda:lvl()==v+5);closed();time.sleep(.5)
-opn();alt('x');time.sleep(.7);n=copied();typ('jk');time.sleep(.2);typ('jj');time.sleep(.3);shot('y_vim');key('space');ok('J and K choose in the clipboard',wait(lambda:not fan()) and copied()!=n,(n,copied()));time.sleep(.5)
+opn();alt('x');time.sleep(.7);n=copied();typ('jk');time.sleep(.2);typ('j');time.sleep(.3);shot('y_vim');key('space');ok('J and K choose in the clipboard',wait(lambda:not fan()) and copied()!=n,(n,copied()));time.sleep(.5)
 subprocess.run(CL+'cliphist store',shell=True,input=b'https://example.org');subprocess.run(CL+'cliphist store',shell=True,input=b'only ttps here');opn();alt('x');time.sleep(.7);mod(['shift'],'h');typ('ttps');time.sleep(.4);shot('y_https');alt('space');ok('with Shift H is a letter, so https can be found',wait(lambda:copied()=='https://example.org'),copied());time.sleep(.5)
 opn();alt('x');time.sleep(.7);typ('Https');time.sleep(.4);alt('space');ok('a capital H is a letter too',wait(lambda:copied()=='https://example.org') and wait(lambda:not fan()),copied());time.sleep(.5)
 opn();alt('z');time.sleep(.6);typ('jj');time.sleep(.3);shot('y_jj');typ('l');time.sleep(.3);shot('y_l');ok('the power menu stays open',fan());key('Escape');time.sleep(.2);key('Escape');closed()

@@ -17,6 +17,8 @@ pub fn data_dirs() -> Vec<PathBuf> {
     v
 }
 /// One socket per desktop session, so a nested test session never talks to the real one.
+/// This program. After an update the old file is gone, and the new one at the same place is the right one to start.
+pub fn exe() -> std::io::Result<PathBuf> { let p = std::env::current_exe()?; Ok(p.to_str().and_then(|s| s.strip_suffix(" (deleted)")).map(PathBuf::from).unwrap_or(p)) }
 pub fn socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("SUI_SOCKET") { return p.into(); }
     let d = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());

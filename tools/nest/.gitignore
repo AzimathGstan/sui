@@ -9,3 +9,4 @@
 !vpc.c
 !stub/
 !stub/xdg-open
+!stub/hyprlock

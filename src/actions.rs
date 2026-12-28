@@ -47,7 +47,7 @@ pub const ACTIONS: &[Action] = &[
     a("tray.click", "Use tray menu", "Choose an entry in a tray menu.", &[Arg("item", Text, true, "From the tray state"), Arg("id", Num(0., 2147483647.), true, "Entry id")], Destructive),
     a("screen.capture", "Screenshot", "Choose an area and copy a picture of it.", &[], Change),
     a("theme.set_dark", "Dark mode", "Ask programs to use dark or light colours.", &[Arg("on", Bool, true, "")], Change),
-    a("system.lock", "Lock", "Lock the screen.", &[], Change),
+    a("system.lock", "Lock", "Lock the screen, and wait until it is locked. Nothing but the password opens it again.", &[Arg("now", Bool, false, "Without sliding the windows away first")], Change),
     a("system.sleep", "Sleep", "Suspend the computer.", &[], Destructive),
     a("system.log_out", "Log out", "End the session. Unsaved work may be lost.", &[], Destructive),
     a("system.restart", "Restart", "Restart the computer. Unsaved work may be lost.", &[], Destructive),

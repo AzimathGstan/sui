@@ -22,7 +22,7 @@ def lock(): subprocess.run(['busctl','--address='+E['DBUS_SESSION_BUS_ADDRESS'],
 lock();a=look('one');ok('a locked one asks again',card());time.sleep(.5);shot('k4');word('wrong horse');ok('a wrong password is asked again',card('ncorrect') and a.poll() is None,U());time.sleep(.3);shot('k5')
 word('horse battery');ok('the right one opens it',end(a)==(0,'the secret') and wait(lambda:not fan()))
 lock();a=look('one');card();time.sleep(.3);typ('half');key('Escape');r=end(a);ok('Escape refuses',r[0]!=0 and r[0]!='still waiting' and wait(lambda:not fan()),r)
-a=look('one');card();time.sleep(.3);vp('m',300,300,'l');r=end(a);ok('so does a click elsewhere',r[0] not in (0,'still waiting'),r)
+a=look('one');card();time.sleep(.3);vp('m',300,300,'l');time.sleep(.6);x,y=dot();vp('m',x-300,y-250,'l');time.sleep(.5);ok('a click elsewhere does not lose the card',a.poll() is None and fan() and isinstance(get('unlock'),dict));word('horse battery');r=end(a);ok('and it still works after that',r==(0,'the secret'),r)
 # GNOME's library as the program that asks
 ASK="""import gi,sys
 gi.require_version('Gcr','3')
