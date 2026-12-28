@@ -11,16 +11,17 @@ use wayland_protocols_wlr::{layer_shell::v1::client::{zwlr_layer_shell_v1::ZwlrL
 use xkbcommon::xkb;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum T { Blink, Open, Look, Think, Unroll, Land, Bye, Flash, Peek, Meters, Lists, Count, Repeat, Watch, Power, Again, Save }
+pub enum T { Blink, Open, Look, Think, Unroll, Land, Bye, Flash, Peek, Meters, Lists, Count, Repeat, Watch, Power, Again, Save, Sit }
 
 /// A search for a clear place: tiny captures, one at a time, so that no frame is held up.
 pub struct Scan { todo: Vec<(f64, f64)>, got: Vec<((f64, f64), f64)>, tried: usize, buf: Option<Buf>, now: (f64, f64) }
 
+pub struct Sound { pub id: String, pub name: String, pub icon: String, pub level: i64, pub muted: bool }
 /// Everything the dots share.
 pub struct Env {
     pub g: Tools, pub st: Map<String, Value>, pub theme: Theme, pub icons: RefCell<Icons>, pub labels: RefCell<Labels>, pub apps: Vec<apps::App>, apps_at: Option<SystemTime>, pub asleep: bool, pub vol: i64, pub load: Value, cpu: (u64, u64),
     pub unread: HashSet<u64>, timers: RefCell<Vec<(Instant, u32, T)>>, n: Cell<u32>, sock: UnixStream, calls: Cell<u64>, menu: Option<(u64, u32)>, /// Networks and devices, only known while their fan is open.
-    pub nets: Value, pub blues: Value, pub clips: Value, pub tunes: Value, tuned: Instant, copying: Option<u64>, asked: Option<(u64, Mode)>, looks: u32, busy: Option<(u64, String)>, trouble: Option<(String, String)>, vol_busy: Option<u64>, vol_next: Option<i64>, vol_mine: Instant,
+    pub nets: Value, pub blues: Value, pub clips: Value, pub tunes: Value, tuned: Instant, copying: Option<u64>, asked: Option<(u64, Mode)>, looks: u32, busy: Option<(u64, String)>, trouble: Option<(String, String)>, vol_busy: Option<u64>, vol_next: Option<(String, i64)>, vol_app: (String, i64), vol_mine: Instant,
 }
 impl Env {
     pub fn cat(&self) -> bool { crate::cat::Kind::of(self.face()).is_some() }
@@ -35,6 +36,8 @@ impl Env {
     /// How full the battery is while nothing charges it.
     pub fn drain(&self) -> Option<i64> { let b = &self.load["battery"]; if b["plugged"] == false { b["level"].as_i64() } else { None } }
     pub fn face(&self) -> &str { self.st["config"]["face"].as_str().unwrap_or("eyes") }
+    /// The avatar draws the wallpaper itself.
+    pub fn scene(&self) -> bool { self.st["config"]["avatar_theme"] == true && crate::scene::colors(self.face()).is_some() }
     pub fn asks(&self) -> &[Value] { self.st["asks"].as_array().map_or(&[], |a| a) }
     /// The chosen player, or the first one.
     pub fn tune(&self, who: &str) -> Option<&Value> { let l = self.tunes.as_array()?; l.iter().find(|p| p["player"] == who).or(l.first()) }
@@ -60,9 +63,27 @@ impl Env {
         id
     }
     /// Answers the program that waits for a password: with one, or with no.
-    fn unlock(&self, p: Option<&str>) { let _ = (&self.sock).write_all(format!("{}\n", json!({ "op": "unlock", "lock": self.st["unlock"]["id"], "password": p })).as_bytes()); }
+    fn unlock(&self, p: Option<&str>, tick: Option<bool>) { let _ = (&self.sock).write_all(format!("{}\n", json!({ "op": "unlock", "lock": self.st["unlock"]["id"], "password": p, "tick": tick })).as_bytes()); }
     /// While the dial turns, only one request is on its way at a time, and only the newest level is kept.
-    fn volume(&mut self, n: i64) { self.vol = n; self.vol_mine = Instant::now(); if self.vol_busy.is_some() { self.vol_next = Some(n) } else { self.vol_busy = Some(self.call("audio.set_volume", json!({ "level": n }))) } }
+/// An empty name is the sound output, so everything. While one change is on its way, only the newest of the later ones is kept.
+    fn volume(&mut self, app: &str, n: i64) {
+        if app.is_empty() { self.vol = n } else { self.vol_app = (app.into(), n) }
+        self.vol_mine = Instant::now();
+        if self.vol_busy.is_some() { self.vol_next = Some((app.into(), n)); return; }
+        self.vol_busy = Some(self.call("audio.set_volume", if app.is_empty() { json!({ "level": n }) } else { json!({ "level": n, "app": app }) }));
+    }
+    /// The ring of sounds: everything first, then each program.
+    pub fn sounds(&self) -> Vec<Sound> {
+        let a = &self.st["audio"];
+        let mut l = vec![Sound { id: String::new(), name: "All sound".into(), icon: "@sound".into(), level: self.vol, muted: a["muted"] == true }];
+        for p in a["apps"].as_array().into_iter().flatten() {
+            let id = p["app"].as_str().unwrap_or("");
+            let app = crate::apps::find(&self.apps, id);
+            l.push(Sound { id: id.into(), name: app.map_or(p["name"].as_str().unwrap_or(id), |a| &a.name).into(), icon: app.map_or(id.to_lowercase(), |a| a.icon.clone()), level: if self.vol_app.0 == id { self.vol_app.1 } else { p["level"].as_i64().unwrap_or(0) }, muted: p["muted"] == true });
+        }
+        l
+    }
+    fn level(&self, app: &str) -> i64 { self.sounds().iter().find(|s| s.id == app).map_or(self.vol, |s| s.level) }
     fn read_apps(&mut self) {
         let t = data_dirs().iter().filter_map(|d| d.join("applications").metadata().ok()?.modified().ok()).max();
         if t != self.apps_at || self.apps.is_empty() { self.apps_at = t; self.apps = apps::list(); }
@@ -89,6 +110,16 @@ impl Ui {
     fn focused(&self) -> usize { self.mons.iter().position(|m| m.desk["focused"] == true).unwrap_or(0) }
     fn redo(&mut self, i: usize) { let (m, e) = (&mut self.mons[i], &self.e); m.area(e); m.aim(e, 18.0); }
 
+    // The wall clock
+    /// On a screen without windows the dot becomes large and sits on the wallpaper. It waits a moment, because a window often follows.
+    fn rest(&mut self, i: usize) {
+        let (m, e) = (&mut self.mons[i], &self.e);
+        if m.open || m.peek || m.roll { return; }
+        if e.st["config"]["wall_clock"] == true && m.desk["empty"] == true && !m.full { if !m.sit { e.later(m.id, 600, T::Sit); } return; }
+        e.cancel(m.id, T::Sit);
+        if m.perch { (m.perch, m.sit, m.at) = (false, false, m.home); m.aim(e, 14.0); }
+    }
+
     // Opening and closing
     fn open(&mut self, i: usize, mode: Mode) {
         for j in 0..self.mons.len() { if j != i { self.close(j) } }
@@ -103,7 +134,7 @@ impl Ui {
         if m.w > 0.0 && !m.full && !m.away { m.at = (((m.s[X].c - EDGE) / (m.w - 2.0 * EDGE)).clamp(0.0, 1.0), ((m.s[Y].c - EDGE) / (m.h - 2.0 * EDGE)).clamp(0.0, 1.0)); }
         (m.open, m.roll, m.peek, m.mode, m.wide, m.look, m.sel, m.cur) = (true, false, false, mode, 0.0, (0.0, 0.0), 0, 0);
         m.q.clear(); m.pre.clear(); m.talk.clear(); m.hover = Hover::None; m.mid_id.clear(); m.mid_at = 0; m.lit = false; m.step_by = 0; m.day = crate::dot::today(); m.keyed = false; m.seek = None;
-        m.flash = if mode == Mode::Vol { format!("{}%", e.vol) } else { String::new() };
+        m.flash.clear();
         if mode == Mode::Msg { e.unread.clear(); }
         for t in [T::Unroll, T::Land, T::Peek, T::Bye, T::Flash] { e.cancel(m.id, t); }
         if m.catch.is_none() { m.catch = Some(Surf::new(&e.g, Id(m.id, Part::Catch, e.serial()), &m.out, None, false)); }
@@ -120,22 +151,27 @@ impl Ui {
         if !m.open && !m.peek { return; }
         let was = m.open;
         // Leaving the password card in any way means no.
-        if was && m.mode == Mode::Unlock && !e.st["unlock"].is_null() { e.unlock(None); }
+        if was && m.mode == Mode::Unlock && !e.st["unlock"].is_null() { e.unlock(None, None); }
+        // So does leaving a list that a program waits for.
+        if let Some(l) = m.list.first().filter(|l| was && m.mode == Mode::List && l.2 .0 == ":answer") { if e.asks().iter().any(|a| a["id"] == l.2 .1["id"] && a["firm"] == true) { e.call("dot.answer", json!({ "id": l.2 .1["id"], "choice": -1 })); } }
         (m.open, m.peek, m.mode, m.look) = (false, false, Mode::Fan, (0.0, 0.0));
-        m.q.clear(); m.pre.clear(); m.cur = 0; m.talk.clear(); m.list.clear(); m.flash.clear(); m.hover = Hover::None; m.dial = false; m.seek = None; m.keyed = false;
+        m.q.clear(); m.pre.clear(); m.cur = 0; m.talk.clear(); m.list.clear(); m.flash.clear(); m.hover = Hover::None; m.dial = false; m.seek = None; m.keyed = false; m.hint = None;
         for t in [T::Bye, T::Meters, T::Lists, T::Count, T::Peek, T::Flash] { e.cancel(m.id, t); }
         if was { e.icons.borrow_mut().thumbs.clear(); }
         // Let go of the keyboard at once, not when the animation ends.
         if let Some(f) = m.fan.as_ref().filter(|_| was) { f.ls.set_keyboard_interactivity(ls::KeyboardInteractivity::None); f.region(&e.g, &[]); }
+        m.sit = false;
         m.area(e);
         m.aim(e, 24.0);
         e.later(m.id, 900, T::Think);
+        self.rest(i);
         if was { (self.e.clips, self.e.tunes) = (Value::Null, Value::Null); for m in &mut self.mons { m.catch = None; } }
     }
     fn close_all(&mut self) { for i in 0..self.mons.len() { self.close(i) } }
     fn mode(&mut self, i: usize, mode: Mode) {
         let m = &mut self.mons[i];
-        m.mode = mode; m.q.clear(); m.pre.clear(); m.cur = 0; m.talk.clear(); m.sel = 0; m.mid_id.clear(); m.mid_at = 0; m.lit = mode == Mode::Clip; m.step_by = 0; m.day = crate::dot::today(); m.seek = None;
+        m.mode = mode; m.q.clear(); m.pre.clear(); m.cur = 0; m.talk.clear(); m.sel = 0; m.mid_id.clear(); m.mid_at = 0; m.lit = mode == Mode::Clip; m.step_by = 0; m.day = if mode == Mode::Vol { 0 } else { crate::dot::today() }; m.seek = None;
+        if mode == Mode::Vol { m.who.clear(); }
         if m.keyed { (m.keyed, m.hover) = (false, Hover::None); }
         m.flash = if mode == Mode::Vol { format!("{}%", self.e.vol) } else { String::new() };
         if mode == Mode::Msg { self.e.unread.clear(); self.signs(); }
@@ -146,10 +182,10 @@ impl Ui {
     }
     /// Opens a fan from another one, or goes back if it is that one already.
     fn go(&mut self, i: usize, to: Mode) { let to = if self.mons[i].mode == to { Mode::Fan } else { to }; if to == Mode::Media { self.mons[i].who.clear(); } self.mode(i, to) }
-    /// An input method must not see passwords, or offer words for them. In the calendar it would swallow W and S.
+    /// An input method must not see passwords, or offer words for them. Where W, A, S and D are arrows, it would swallow them.
     fn typing_by(&self, mode: Mode) {
         let Some(t) = &self._ime else { return };
-        if matches!(mode, Mode::Pass | Mode::Unlock | Mode::Cal) { t.disable(); } else { t.enable(); t.set_content_type(ime::ContentHint::None, ime::ContentPurpose::Normal); }
+        if (matches!(mode, Mode::Pass | Mode::Unlock) || mode.steers()) { t.disable(); } else { t.enable(); t.set_content_type(ime::ContentHint::None, ime::ContentPurpose::Normal); }
         t.commit();
     }
     /// A program waits for a password.
@@ -159,6 +195,8 @@ impl Ui {
         if !self.mons[i].open { self.open(i, Mode::Fan) }
         self.e.cancel(self.mons[i].id, T::Bye);
         self.mode(i, Mode::Unlock);
+        (self.mons[i].tick, self.mons[i].first, self.mons[i].oops) = (self.e.st["unlock"]["extra"]["choice"]["on"] == true, None, "");
+        self.redo(i);
         self.count(i);
     }
     /// The seconds that are left, at the dot.
@@ -189,11 +227,12 @@ impl Ui {
         let next = |v: f64, d: f64| if d > 0.0 { [0.0, 0.5, 1.0].into_iter().find(|s| *s > v + 0.01).unwrap_or(1.0) } else if d < 0.0 { [1.0, 0.5, 0.0].into_iter().find(|s| *s < v - 0.01).unwrap_or(0.0) } else { v };
         let to = (next(m.at.0, dx), next(m.at.1, dy));
         if to == m.at { return; }
-        (m.at, m.home, m.fan, m.waiting) = (to, to, None, false);
+        (m.at, m.home, m.fan, m.waiting, m.seat) = (to, to, None, false, None);
         m.pieces.clear();
         m.aim(e, 18.0);
         m.snap(e);
         self.homes[&m.name] = json!([to.0, to.1]);
+        self.homes[format!("{} wall", m.name)] = Value::Null;
         e.later(m.id, 400, T::Save);
         self.redo(i);
     }
@@ -214,8 +253,8 @@ impl Ui {
         let (m, e) = (&mut self.mons[i], &self.e);
         if e.asleep || (m.full && !m.open) { return; }
         m.s[B].t = 0.1; m.dirty = true;
-        // Often would be restless, and every swing costs a second of drawing.
-        if m.open || e.cat() && e.rand() < 0.06 { m.wag(e); }
+        // Often would be restless, and every swing costs a second of drawing. A large cat costs more, so it does it less.
+        if m.open || e.cat() && e.rand() < if m.sit { 0.02 } else { 0.06 } { m.wag(e); }
         e.later(m.id, 95, T::Open);
     }
     fn hop(&mut self, i: usize) { let (m, e) = (&mut self.mons[i], &self.e); if !m.full && !m.open && !m.peek { m.aim(e, 15.0); m.s[Y].v = if m.s[Y].t > 60.0 { -420.0 } else { 420.0 }; } }
@@ -233,13 +272,15 @@ impl Ui {
         let held = self.e.props();
         let old = self.e.st.insert(key.into(), v).unwrap_or(Value::Null);
         if key == "config" {
+            let look = |c: &Value| (c["wallpaper"].clone(), Some(c["face"].clone()).filter(|f| c["avatar_theme"] == true && crate::scene::colors(f.as_str().unwrap_or("")).is_some()));
             let c = &self.e.st["config"];
+            let other = look(&old) != look(c);
             self.e.theme = Theme::read(c, self.e.theme.age + 1);
             self.e.labels.borrow_mut().clear();
             let k = self.mons.iter().fold(1.0f64, |a, m| a.max(m.scale));
             self.e.icons.borrow_mut().setup(c["icon_theme"].as_str().unwrap_or(""), k);
             self.sleep_timer();
-            for i in 0..self.mons.len() { self.wallpaper(i); self.redo(i); }
+            for i in 0..self.mons.len() { if other { self.wallpaper(i); } self.redo(i); self.rest(i); }
             return;
         }
         if self.e.props() != held { for m in &mut self.mons { m.aim(&self.e, 0.0); m.wag(&self.e); m.dirty = true; } }
@@ -248,13 +289,13 @@ impl Ui {
             "audio" => {
                 let (a, now) = (&self.e.st["audio"], self.e.vol_mine.elapsed() > Duration::from_millis(400) && self.e.vol_busy.is_none());
                 let muted = a["muted"] == true;
-                if now { self.e.vol = a["level"].as_i64().unwrap_or(0); }
+                if now { self.e.vol = a["level"].as_i64().unwrap_or(0); self.e.vol_app.0.clear(); }
                 // Changed by a key or another program: show it at the dot, like an on-screen display.
                 if !old.is_null() && !a.is_null() && (old["level"] != a["level"] || old["muted"] != a["muted"]) && !self.mons.iter().any(|m| m.open) && !self.mons.is_empty() {
                     let t = if muted { "Muted".into() } else { format!("{}%", a["level"]) };
                     self.flash(t);
                 }
-                for i in 0..self.mons.len() { if self.mons[i].open { if self.mons[i].mode == Mode::Vol { self.mons[i].flash = format!("{}%", self.e.vol); } self.mons[i].dirty = true; } }
+                for i in 0..self.mons.len() { if self.mons[i].open { if self.mons[i].mode == Mode::Vol { self.sound(i) } self.mons[i].dirty = true; } }
             }
             "notifications" => self.notes(&old),
             "unlock" => {
@@ -335,6 +376,7 @@ impl Ui {
             }
             if m.open && m.mode == Mode::Fan { m.area(e); m.aim(e, 18.0); }
             e.later(m.id, if m.roll { 1900 } else { 650 }, T::Think);
+            self.rest(i);
         }
     }
 
@@ -343,7 +385,10 @@ impl Ui {
     fn ask(&mut self, i: usize) {
         let Some(a) = self.e.asks().first().cloned() else { return };
         if a["approval"] == true { if self.mons[i].open { self.mode(i, Mode::Ask) } else { self.open(i, Mode::Ask) } return }
-        let l = a["options"].as_array().into_iter().flatten().enumerate().map(|(n, o)| (String::new(), o.as_str().unwrap_or("").to_string(), (":answer".to_string(), json!({ "id": a["id"], "choice": n })))).collect();
+        let icon = |n: usize| match a["icons"][n].as_str().unwrap_or("") { "" => String::new(), s if s.starts_with(['@', '/']) => s.into(), s => crate::apps::icon_for(&self.e.apps, s) };
+        let mut l: Vec<_> = a["options"].as_array().into_iter().flatten().enumerate().map(|(n, o)| (icon(n), o.as_str().unwrap_or("").to_string(), (":answer".to_string(), json!({ "id": a["id"], "choice": n })))).collect();
+        if let Some(t) = a["tick"].as_str() { l.push((String::new(), t.into(), (":tick".into(), Value::Null))); }
+        self.mons[i].tick = false;
         self.show_list(i, a["text"].as_str().unwrap_or(""), l);
     }
     fn act(&mut self, i: usize, (a, v): Act, right: bool) {
@@ -360,6 +405,15 @@ impl Ui {
             ":media" if right => { self.e.call("media.toggle", json!({})); }
             ":media" => self.go(i, Mode::Media),
             ":day" => { self.mons[i].pick(v.as_i64().unwrap_or(0)); self.redo(i) }
+            ":sound" => {
+                let (m, n) = (&mut self.mons[i], v.as_i64().unwrap_or(0));
+                // The chosen one goes silent, any other one is turned to the top.
+                if right || m.nearest(n) == m.day { let id = self.e.sounds().get(n as usize).map_or(String::new(), |s| s.id.clone()); return self.hush(&id); }
+                let to = m.nearest(n);
+                m.turn_to(&self.e, to);
+                self.sound(i)
+            }
+            ":louder" => { let n = self.e.level(&self.mons[i].who) + v.as_i64().unwrap_or(0); self.dial(i, n) }
             ":month" => { self.mons[i].month(v.as_i64().unwrap_or(0)); self.redo(i) }
             ":tune" => { self.mons[i].who = v.as_str().unwrap_or("").into(); self.redo(i) }
             ":clip" if right => {
@@ -392,7 +446,16 @@ impl Ui {
                 self.e.call("workspace.go", json!({ "number": if n > 1 && sets.len() == n { (id - 1) % 10 + 1 } else { id } }));
             }
             ":row" => { self.mons[i].sel = v.as_u64().unwrap_or(0) as usize; self.enter(i, false) }
-            ":answer" => { self.e.call("dot.answer", v); self.close(i); }
+            ":answer" => {
+                let (m, mut v) = (&mut self.mons[i], v);
+                if m.list.iter().any(|l| l.2 .0 == ":tick") { v["tick"] = json!(m.tick); }
+                // An empty list tells `close` that there is an answer.
+                m.list.clear();
+                self.e.call("dot.answer", v); self.close(i);
+            }
+            // After it, Enter means the password again.
+            ":tick" => { let m = &mut self.mons[i]; (m.tick, m.keyed, m.hover) = (!m.tick, false, Hover::None); self.redo(i) }
+            ":sure" => if v == true { let m = &mut self.mons[i]; (m.keyed, m.hover) = (false, Hover::None); self.e.unlock(Some(""), None) } else { self.close(i) },
             ":snip" => { self.close(i); self.e.call("screen.capture", json!({})); }
             ":power" => {
                 let l = [("lock", "Lock", "system.lock"), ("moon", "Sleep", "system.sleep"), ("power", "Log out", "system.log_out"), ("power", "Restart", "system.restart"), ("power", "Shut down", "system.shut_down")];
@@ -411,6 +474,14 @@ impl Ui {
         let (m, e) = (&mut self.mons[i], &self.e);
         m.drag = false;
         m.reach(e, false);
+        if m.perch {
+            m.aim(e, 14.0);
+            // It walks back to its place in the scene.
+            if e.scene() { return; }
+            m.seat = Some(m.at);
+            self.homes[format!("{} wall", m.name)] = json!([m.at.0, m.at.1]);
+            return e.later(m.id, 400, T::Save);
+        }
         m.home = m.settle(m.home);
         m.at = m.home;
         m.aim(e, 14.0);
@@ -437,8 +508,19 @@ impl Ui {
                 (self.mons[i].mid_id, self.mons[i].lit) = (format!("w:{name}"), true);
                 return self.join(i, format!("w:{name}"), "network.connect", json!({ "name": name, "password": p }));
             }
-            Mode::Unlock => { let p = std::mem::take(&mut m.q); m.cur = 0; if !p.is_empty() && self.e.st["unlock"]["busy"] != true { self.e.unlock(Some(&p)); } return self.redo(i) }
+            Mode::Unlock => {
+                let (p, x) = (std::mem::take(&mut m.q), &self.e.st["unlock"]["extra"]);
+                m.cur = 0;
+                if p.is_empty() || self.e.st["unlock"]["busy"] == true { return self.redo(i); }
+                m.oops = "";
+                if x["fresh"] == true {
+                    match m.first.take() { None => { m.first = Some(p); return self.redo(i) } Some(f) if f != p => { m.oops = "These two were not the same."; return self.redo(i) } _ => {} }
+                }
+                self.e.unlock(Some(&p), (!x["choice"].is_null()).then_some(m.tick));
+                return self.redo(i)
+            }
             Mode::Cal => { m.day = crate::dot::today(); return self.redo(i) }
+            Mode::Vol => { let id = m.who.clone(); return self.hush(&id) }
             Mode::Media => { let id = json!({ "player": m.who }); return self.act(i, ("media.toggle".into(), id), false) }
             Mode::Net | Mode::Blue | Mode::Msg | Mode::Clip => { let a = m.pieces.iter().find(|p| p.live && p.look.lit).and_then(|p| p.look.items[0].act.clone()); if let Some(a) = a { self.act(i, a, right) } return }
             Mode::Chat => {}
@@ -455,36 +537,68 @@ impl Ui {
         m.q.clear(); m.cur = 0; m.sel = 0;
         let (id, quick) = (m.id, h.as_ref().is_some_and(|h| h.closes));
         if let Some(h) = h { self.e.call(&h.act, h.args); }
+        // It heard you, and is glad about it for a moment.
+        (m.look, m.wide) = ((0.0, 0.0), 2.5);
+        self.e.later(id, 900, T::Look);
         self.redo(i);
         self.blink(i);
         self.e.later(id, if quick { 450 } else { 3200 }, T::Bye);
     }
     fn insert(&mut self, i: usize, s: &str) {
         let s: String = s.chars().filter(|c| !c.is_control()).collect();
-        if s == " " && (self.mons[i].keyed || self.mons[i].mode == Mode::Media) { return self.enter(i, false); }
+        if s == " " && (self.mons[i].keyed || matches!(self.mons[i].mode, Mode::Media | Mode::Vol)) { return self.enter(i, false); }
         // Typing on the clipboard fan searches all of it.
         if self.mons[i].mode == Mode::Clip && !s.trim().is_empty() {
             let l = self.e.clips.as_array().into_iter().flatten().map(|c| { let t = c["text"].as_str().unwrap_or(""); let pic = c["picture"] == true; (if pic { "@snip" } else { "" }.to_string(), if pic { format!("Picture {t}") } else { t.to_string() }, (":clip".to_string(), c["id"].clone())) }).collect();
             self.show_list(i, "", l);
         }
-        if self.mons[i].mode == Mode::Cal { self.typing_by(Mode::Fan); }
+        if self.mons[i].mode.steers() { self.typing_by(Mode::Fan); }
         let m = &mut self.mons[i];
         // Typing on a fan always starts the chat.
-        if (m.sub() || matches!(m.mode, Mode::Media | Mode::Cal)) && s != " " { m.mode = Mode::Fan; m.flash.clear(); }
+        if (m.sub() || matches!(m.mode, Mode::Media | Mode::Cal | Mode::Vol)) && s != " " { m.mode = Mode::Fan; m.flash.clear(); }
+        if m.mode == Mode::Unlock { if self.e.st["unlock"]["extra"]["confirm"] == true { return; } (m.keyed, m.hover) = (false, Hover::None); }
         if s.is_empty() || m.q.len() + s.len() > 300 || !matches!(m.mode, Mode::Fan | Mode::Chat | Mode::List | Mode::Pass | Mode::Unlock) || (m.mode == Mode::Fan && s == " ") { return; }
         m.q.insert_str(m.cur, &s);
         m.cur += s.len(); m.sel = 0;
         self.typed(i);
     }
-    fn typed(&mut self, i: usize) { let m = &mut self.mons[i]; self.e.cancel(m.id, T::Bye); m.look = if m.q.is_empty() { (0.0, 0.0) } else { (if m.s[X].c > m.w / 2.0 { -4.0 } else { 4.0 }, 1.0) }; self.redo(i); }
+    fn typed(&mut self, i: usize) { let m = &mut self.mons[i]; self.e.cancel(m.id, T::Bye); 
+        // It listens: the eyes are on what you type, with a small nod for each letter. From a password it looks away.
+        let (to, n) = (if m.s[X].c > m.w / 2.0 { -4.5 } else { 4.5 }, m.q.chars().count());
+        let word = m.q.ends_with(' ') && m.cur == m.q.len();
+        m.look = if n == 0 { (0.0, 0.0) } else if matches!(m.mode, Mode::Pass | Mode::Unlock) { (-to, -3.0) } else { (to, if n % 2 == 1 { 2.2 } else { 0.4 }) };
+        m.aim(&self.e, 24.0);
+        self.redo(i);
+        if word { self.blink(i); }
+    }
     fn key(&mut self, code: u32) {
         let Some(i) = self.mons.iter().position(|m| m.open) else { return };
         let Some(st) = &self.keys.state else { return };
         let k = xkb::Keycode::new(code + 8);
-        let (sym, text) = (st.key_get_one_sym(k), st.key_get_utf8(k));
+        let (mut sym, text) = (st.key_get_one_sym(k), st.key_get_utf8(k));
         let has = |n: &str| st.mod_name_is_active(n, xkb::STATE_MODS_EFFECTIVE);
         let (ctrl, shift, other) = (has(xkb::MOD_NAME_CTRL), has(xkb::MOD_NAME_SHIFT), has(xkb::MOD_NAME_LOGO) || has(xkb::MOD_NAME_ALT));
+        let alt = has(xkb::MOD_NAME_ALT) && !ctrl && !has(xkb::MOD_NAME_LOGO);
+        // The key itself, whatever Shift makes of it.
+        let c = st.get_keymap().key_get_syms_by_level(k, st.key_get_layout(k), 0).first().and_then(|s| s.key_char()).unwrap_or(' ').to_ascii_lowercase();
+        let bar = sym == xkb::Keysym::space;
         let m = &mut self.mons[i];
+        // The left hand reaches everything: these are the keys on the other side of the keyboard.
+        // H, J, K and L do the same for those who know them from vim.
+        let arrow = match c { 'w' | 'k' => Some(xkb::Keysym::Up), 'a' | 'h' => Some(xkb::Keysym::Left), 's' | 'j' => Some(xkb::Keysym::Down), 'd' | 'l' => Some(xkb::Keysym::Right), _ => None };
+        // Where typing searches, they move until something is typed. With Shift they are letters, or nobody could look for "https".
+        let vim = !shift && !text.chars().any(char::is_uppercase) && m.q.is_empty() && match m.mode { Mode::Clip => matches!(c, 'h' | 'j' | 'k' | 'l'), Mode::List => matches!(c, 'j' | 'k'), _ => false };
+        if alt && (bar || c.is_ascii_alphanumeric()) {
+            m.hint = Some(shift);
+            if let Some((_, _, a, ..)) = m.hints().into_iter().find(|h| h.0.to_ascii_lowercase() == c) {
+                // Held a little too long, the same key would already do something in the next fan.
+                self.keys.held = None;
+                let right = shift && m.mode == Mode::Fan && c.is_ascii_alphabetic();
+                return self.act(i, a, right);
+            }
+            sym = match arrow { _ if bar => xkb::Keysym::Return, _ if c == 'q' => xkb::Keysym::BackSpace, Some(a) => a, None => return };
+        } else if let Some(a) = arrow.filter(|_| !other && if ctrl { m.q.is_empty() && !matches!(m.mode, Mode::Pass | Mode::Unlock) } else { m.mode.steers() || vim }) { sym = a; }
+        else if bar && !ctrl && !other && m.q.is_empty() && (m.keyed || m.sub() || matches!(m.mode, Mode::Media | Mode::Vol | Mode::Cal | Mode::One | Mode::List)) { return self.enter(i, shift); }
         let prev = |s: &str, c: usize| s[..c].char_indices().next_back().map_or(0, |x| x.0);
         let next = |s: &str, c: usize| s[c..].chars().next().map_or(c, |x| c + x.len_utf8());
         use xkb::Keysym as K;
@@ -496,12 +610,13 @@ impl Ui {
             // One step back: to the messages, or to the main fan.
             K::BackSpace if matches!(m.mode, Mode::Net | Mode::Blue | Mode::Msg | Mode::Cal | Mode::Clip | Mode::Media | Mode::Vol | Mode::Quiet | Mode::One) => { let to = if m.mode == Mode::One { Mode::Msg } else { Mode::Fan }; self.mode(i, to) }
             K::Left | K::Right | K::Up | K::Down if ctrl && m.q.is_empty() && !matches!(m.mode, Mode::Pass | Mode::Unlock) => { let (x, y) = way(sym); self.shove(i, x, y) }
-            K::Up | K::Down if m.mode == Mode::Vol => { let n = (self.e.vol + if sym == K::Up { 5 } else { -5 }).clamp(0, 100); self.dial(i, n) }
+            // Both rings turn with A and D. W and S go a week back or on in the calendar, and make a sound louder or quieter.
+            K::Up | K::Down if m.mode == Mode::Vol => { let n = self.e.level(&m.who) + if sym == K::Up { 5 } else { -5 }; self.dial(i, n) }
+            K::Left | K::ISO_Left_Tab | K::Right | K::Tab if m.mode == Mode::Vol => { let to = m.day + if matches!(sym, K::Right | K::Tab) { 1 } else { -1 }; m.turn_to(&self.e, to); self.sound(i) }
             K::Page_Up | K::Page_Down if m.mode == Mode::Cal => { m.month(if sym == K::Page_Up { -1 } else { 1 }); self.redo(i) }
             K::Left | K::Right | K::Up | K::Down if m.mode == Mode::Cal && shift => { let (x, y) = way(sym); m.month((x + 12.0 * y) as i64); self.redo(i) }
-            K::Left | K::Right if m.mode == Mode::Cal => { m.pick(m.day + if sym == K::Left { -7 } else { 7 }); self.redo(i) }
-            K::Up | K::w | K::W | K::ISO_Left_Tab if m.mode == Mode::Cal && !ctrl && !other => { m.pick(m.day - 1); self.redo(i) }
-            K::Down | K::s | K::S | K::Tab if m.mode == Mode::Cal && !ctrl && !other => { m.pick(m.day + 1); self.redo(i) }
+            K::Up | K::Down if m.mode == Mode::Cal => { m.pick(m.day + if sym == K::Up { -7 } else { 7 }); self.redo(i) }
+            K::Left | K::ISO_Left_Tab | K::Right | K::Tab if m.mode == Mode::Cal => { m.pick(m.day + if matches!(sym, K::Right | K::Tab) { 1 } else { -1 }); self.redo(i) }
             K::Home if m.mode == Mode::Cal => { m.day = crate::dot::today(); self.redo(i) }
             K::Left | K::Right if m.mode == Mode::Media && shift => { let id = json!({ "player": m.who }); self.act(i, (if sym == K::Left { "media.previous" } else { "media.next" }.into(), id), false) }
             K::Left | K::Right if m.mode == Mode::Media => { let d = if sym == K::Left { -5.0 } else { 5.0 }; self.seek(i, |at, _| at + d) }
@@ -510,15 +625,13 @@ impl Ui {
                 if let Some(n) = l.iter().position(|p| *p == m.who) { m.who = l[(n + if sym == K::Up { l.len() - 1 } else { 1 }) % l.len()].into(); self.redo(i) }
             }
             K::Left | K::Right | K::Up | K::Down if matches!(m.mode, Mode::Fan | Mode::One | Mode::Ask) => { let (x, y) = way(sym); m.choose(x, y, 0); self.redo(i) }
-            K::Tab | K::ISO_Left_Tab if matches!(m.mode, Mode::Fan | Mode::One | Mode::Ask) => { m.choose(0.0, 0.0, if sym == K::Tab { 1 } else { -1 }); self.redo(i) }
+            K::Tab | K::ISO_Left_Tab | K::Up | K::Down if matches!(m.mode, Mode::Fan | Mode::One | Mode::Ask | Mode::Unlock) => { m.choose(0.0, 0.0, if matches!(sym, K::Tab | K::Down) { 1 } else { -1 }); self.redo(i) }
             // The first press only shows which one is chosen.
             K::Up | K::Down | K::Tab | K::Left | K::Right if m.sub() => { m.step_by = if !m.lit { 0 } else if matches!(sym, K::Up | K::Left) { -1 } else { 1 }; m.lit = true; self.redo(i) }
             K::Up | K::Down | K::Tab => {
                 let n = if m.mode == Mode::List { let low = m.q.trim().to_lowercase(); m.list.iter().filter(|l| low.split_whitespace().all(|w| l.1.to_lowercase().contains(w))).count() } else { m.hits.len() };
                 if n > 0 { m.sel = if sym == K::Up { (m.sel + n - 1) % n } else { (m.sel + 1) % n }; self.redo(i) }
             }
-            K::Left if m.mode == Mode::Vol => { let n = (self.e.vol - 5).max(0); self.dial(i, n) }
-            K::Right if m.mode == Mode::Vol => { let n = (self.e.vol + 5).min(100); self.dial(i, n) }
             K::Left => { m.cur = prev(&m.q, m.cur); self.redo(i) }
             K::Right => { m.cur = next(&m.q, m.cur); self.redo(i) }
             K::Home => { m.cur = 0; self.redo(i) }
@@ -536,15 +649,34 @@ impl Ui {
     /// The knob follows the pointer. A track only jumps once it is let go.
     fn turn_dial(&mut self, i: usize) {
         let m = &mut self.mons[i];
-        let k = m.share(self.ptr.x + m.org.0, self.ptr.y + m.org.1);
-        if m.mode == Mode::Media { m.seek = Some(k); self.redo(i) } else { self.dial(i, (k * 100.0).round() as i64) }
+        let (x, y) = (self.ptr.x + m.org.0, self.ptr.y + m.org.1);
+        if m.mode == Mode::Vol { let n = (m.along(x) * 100.0).round() as i64; return self.dial(i, n); }
+        m.seek = Some(m.share(x, y));
+        self.redo(i)
     }
-    fn dial(&mut self, i: usize, n: i64) { if n != self.e.vol || self.e.vol_busy.is_none() { self.e.volume(n); } let m = &mut self.mons[i]; m.flash = format!("{n}%"); m.dirty = true; }
+    /// Sets the volume of the chosen sound. Making one louder also ends its silence.
+    fn dial(&mut self, i: usize, n: i64) {
+        let (n, id) = (n.clamp(0, 100), self.mons[i].who.clone());
+        let (was, muted) = self.e.sounds().iter().find(|s| s.id == id).map_or((n, false), |s| (s.level, s.muted));
+        if muted && n > was { self.hush(&id); }
+        if n != was || self.e.vol_busy.is_none() { self.e.volume(&id, n); }
+        self.sound(i);
+    }
+    fn hush(&mut self, app: &str) { self.e.call("audio.set_mute", if app.is_empty() { json!({}) } else { json!({ "app": app }) }); }
+    /// Shows the volume of the chosen sound at the dot and on its card.
+    fn sound(&mut self, i: usize) {
+        self.redo(i);
+        let l = self.e.sounds();
+        let m = &mut self.mons[i];
+        let s = l.iter().find(|s| s.id == m.who).unwrap_or(&l[0]);
+        m.flash = if s.muted { "Muted".into() } else { format!("{}%", s.level) };
+        m.aim(&self.e, 18.0);
+    }
 
     // Finding a clear place
     fn think(&mut self, i: usize) {
         let (m, e) = (&mut self.mons[i], &self.e);
-        if self.capture.is_none() || e.st["config"]["dodge"] != true || m.scan.is_some() || m.open || m.peek || m.roll || m.full || m.drag || m.over || e.asleep || m.dot.is_none() || m.waiting || m.s[X].c != m.s[X].t { return; }
+        if self.capture.is_none() || e.st["config"]["dodge"] != true || m.scan.is_some() || m.open || m.peek || m.roll || m.full || m.perch || m.drag || m.over || e.asleep || m.dot.is_none() || m.waiting || m.s[X].c != m.s[X].t { return; }
         let mut todo = vec![m.at];
         if m.at != m.home { todo.push(m.home); }
         m.scan = Some(Scan { todo, got: vec![], tried: 0, buf: None, now: (0.0, 0.0) });
@@ -629,12 +761,13 @@ impl Ui {
         match t {
             T::Blink => { let r = e.rand(); e.later(id, 3200 + (r * 4200.0) as u64, T::Blink); self.blink(i) }
             T::Open => { m.s[B].t = 1.0; m.dirty = true; }
-            T::Look => { m.look = (0.0, 0.0); m.aim(e, 14.0); self.blink(i) }
+            T::Look => { m.look = (0.0, 0.0); if !m.over { m.wide = 0.0; } m.aim(e, 14.0); self.blink(i) }
             T::Think => self.think(i),
             T::Watch => { e.later(id, 3000, T::Watch); if e.low() { self.power(); } self.think(i) }
             T::Power => self.power(),
             T::Land => if m.roll { m.look_turn(true); m.aim(e, 18.0) },
-            T::Unroll => { m.roll = false; m.look = (0.0, 0.0); m.aim(e, 24.0); e.later(id, 700, T::Think); self.blink(i) }
+            T::Unroll => { m.roll = false; m.look = (0.0, 0.0); m.aim(e, 24.0); e.later(id, 700, T::Think); self.blink(i); self.rest(i) }
+            T::Sit => if !m.open && !m.peek && !m.roll && m.desk["empty"] == true { (m.perch, m.sit, m.scan) = (true, true, None); m.aim(e, 9.0); },
             T::Bye => if m.open && m.q.is_empty() { self.close(i) },
             T::Flash => if !(m.open && matches!(m.mode, Mode::Vol | Mode::Media | Mode::Unlock)) { m.flash.clear(); m.aim(e, 14.0) },
             // Not while somebody is reading it.
@@ -664,7 +797,7 @@ impl Ui {
     }
     fn wallpaper(&mut self, i: usize) {
         let (m, e) = (&mut self.mons[i], &self.e);
-        let want = !e.st["config"]["wallpaper"].as_str().unwrap_or("").is_empty();
+        let want = e.scene() || !e.st["config"]["wallpaper"].as_str().unwrap_or("").is_empty();
         m.wall = want.then(|| Surf::new(&e.g, Id(m.id, Part::Wall, e.serial()), &m.out, None, false));
     }
     /// The picture is cut to size by a helper, so the full-size original never enters our memory.
@@ -672,6 +805,7 @@ impl Ui {
         let (m, e) = (&mut self.mons[i], &self.e);
         // The scale can arrive before the size does.
         let Some(w) = m.wall.as_mut().filter(|w| w.ready) else { return };
+        if e.scene() { let (x, y) = (w.w as f64, w.h as f64); w.paint(&e.g, m.scale, true, None, |cr| { crate::scene::draw(cr, e.face(), x, y); }); return; }
         let src = e.st["config"]["wallpaper"].as_str().unwrap_or("").replacen('~', &std::env::var("HOME").unwrap_or_default(), if e.st["config"]["wallpaper"].as_str().is_some_and(|s| s.starts_with("~/")) { 1 } else { 0 });
         let size = format!("{}x{}", (w.w as f64 * m.scale).ceil(), (w.h as f64 * m.scale).ceil());
         let stamp = std::fs::metadata(&src).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
@@ -709,7 +843,7 @@ impl Ui {
             return;
         }
         let id = v["id"].as_u64();
-        if id.is_some() && id == self.e.vol_busy { self.e.vol_busy = None; if let Some(n) = self.e.vol_next.take() { self.e.volume(n) } return; }
+        if id.is_some() && id == self.e.vol_busy { self.e.vol_busy = None; if let Some((app, n)) = self.e.vol_next.take() { self.e.volume(&app, n) } return; }
         if let Some((_, mon)) = self.e.menu.filter(|m| Some(m.0) == id) {
             self.e.menu = None;
             let (Some(i), item) = (self.mon(mon), self.homes["tray"].clone()) else { return };
@@ -789,7 +923,10 @@ impl Ui {
         if m.w < 100.0 || m.h < 100.0 || m.name.is_empty() { return; }
         let h = &self.homes[&m.name];
         if let (Some(x), Some(y)) = (h[0].as_f64(), h[1].as_f64()) { m.home = m.settle((x.clamp(0.0, 1.0), y.clamp(0.0, 1.0))); m.at = m.home; }
-        m.fan = None; m.catch = None; m.waiting = false; m.scan = None; m.open = false; m.peek = false; m.roll = false; m.pieces.clear();
+        let h = &self.homes[format!("{} wall", m.name)];
+        m.seat = h[0].as_f64().zip(h[1].as_f64()).map(|(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
+        (m.perch, m.sit) = (false, false);
+        m.fan = None; m.catch = None; m.waiting = false; m.scan = None; m.open = false; m.peek = false; m.roll = false; m.pieces.clear(); m.desk = Value::Null;
         m.aim(e, 18.0);
         for s in &mut m.s { s.c = s.t; s.v = 0.0; }
         m.s[B].t = 1.0;
@@ -855,7 +992,13 @@ impl Dispatch<frac::WpFractionalScaleV1, Id> for Ui {
         s.draw_wallpaper(i);
     }
 }
-impl Dispatch<wl_buffer::WlBuffer, Arc<AtomicBool>> for Ui { fn event(_: &mut Self, _: &wl_buffer::WlBuffer, _: wl_buffer::Event, f: &Arc<AtomicBool>, _: &Connection, _: &QueueHandle<Self>) { f.store(true, Ordering::Release); } }
+impl Dispatch<wl_buffer::WlBuffer, Arc<AtomicBool>> for Ui {
+    fn event(s: &mut Self, _: &wl_buffer::WlBuffer, _: wl_buffer::Event, f: &Arc<AtomicBool>, _: &Connection, _: &QueueHandle<Self>) {
+        f.store(true, Ordering::Release);
+        // The compositor has its own copy of the wallpaper now, and ours is 8 MB on a normal screen.
+        for m in &mut s.mons { if let Some(w) = &mut m.wall { w.trim() } }
+    }
+}
 impl Dispatch<cap::ZwlrScreencopyFrameV1, u32> for Ui {
     fn event(s: &mut Self, f: &cap::ZwlrScreencopyFrameV1, ev: cap::Event, id: &u32, _: &Connection, _: &QueueHandle<Self>) {
         let Some(i) = s.mon(*id) else { return f.destroy() };
@@ -946,6 +1089,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Ui {
                         let (x, y) = (s.ptr.x + m.org.0, s.ptr.y + m.org.1);
                         match m.hit(x, y) {
                             (Hover::Dial, _) => { m.dial = true; s.turn_dial(i) }
+                            // A right click on the bar mutes, like one on the circle.
+                            (_, Some((a, _))) if a == ":bar" => if button == 0x111 { let id = m.who.clone(); s.hush(&id) } else { m.dial = true; s.turn_dial(i) },
                             (_, Some(a)) => s.act(i, a, button == 0x111),
                             _ => if m.open { s.close_all() },
                         }
@@ -973,9 +1118,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Ui {
                 let n = (s.ptr.wheel / 7.5).trunc();
                 if n == 0.0 { return; }
                 s.ptr.wheel -= n * 7.5;
-                let v = (s.e.vol - n.clamp(-3.0, 3.0) as i64 * 2).clamp(0, 100);
-                if s.mons[i].open { if matches!(s.mons[i].mode, Mode::Fan | Mode::Vol | Mode::Media) { if s.mons[i].mode == Mode::Fan { s.mode(i, Mode::Vol); } s.dial(i, v); } }
-                else { s.e.volume(v); let (m, e) = (&mut s.mons[i], &s.e); m.flash = format!("{v}%"); m.aim(e, 20.0); e.later(m.id, 1300, T::Flash); }
+                let by = -n.clamp(-3.0, 3.0) as i64 * 2;
+                let v = (s.e.vol + by).clamp(0, 100);
+                if s.mons[i].open { match s.mons[i].mode { Mode::Fan => { s.mode(i, Mode::Vol); s.dial(i, v) } Mode::Vol => { let v = s.e.level(&s.mons[i].who) + by; s.dial(i, v) } Mode::Media => s.e.volume("", v), _ => {} } }
+                else { s.e.volume("", v); let (m, e) = (&mut s.mons[i], &s.e); m.flash = format!("{v}%"); m.aim(e, 20.0); e.later(m.id, 1300, T::Flash); }
             }
             _ => {}
         }
@@ -987,8 +1133,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Ui {
         match ev {
             Keymap { format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1), fd, size } => if let Ok(Some(k)) = unsafe { xkb::Keymap::new_from_fd(&s.keys.ctx, fd, size as usize, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS) } { s.keys.state = Some(xkb::State::new(&k)); },
             Enter { .. } => s.keys.focus = true,
-            Leave { .. } => { s.keys.focus = false; s.keys.held = None; }
-            Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => if let Some(k) = &mut s.keys.state { k.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group); },
+            Leave { .. } => { s.keys.focus = false; s.keys.held = None; for m in &mut s.mons { if m.hint.take().is_some() { m.dirty = true; } } }
+            Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => if let Some(k) = &mut s.keys.state { k.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
+                let has = |n: &str| k.mod_name_is_active(n, xkb::STATE_MODS_EFFECTIVE);
+                let hint = (has(xkb::MOD_NAME_ALT) && !has(xkb::MOD_NAME_CTRL) && !has(xkb::MOD_NAME_LOGO)).then(|| has(xkb::MOD_NAME_SHIFT));
+                for m in s.mons.iter_mut().filter(|m| m.open) { if m.hint != hint { m.hint = hint; m.dirty = true; } }
+            },
             RepeatInfo { rate, delay } => s.keys.rate = (rate, delay.max(1)),
             Key { key, state, .. } => {
                 if state == WEnum::Value(wl_keyboard::KeyState::Pressed) {
@@ -1093,7 +1243,7 @@ pub fn run() -> Res<()> {
     let config = crate::config::defaults();
     let old = Instant::now() - Duration::from_secs(1);
     let e = Env { g, theme: Theme::read(&config, 1), icons: RefCell::new(Icons::new(wake.clone())), labels: Default::default(), st: Map::from_iter(["asks", "tray", "audio", "media", "network", "bluetooth", "notifications", "theme", "desktop", "unlock", "microphone", "camera"].map(|k| (k.to_string(), Value::Null)).into_iter().chain([("config".to_string(), config)])),
-        apps: vec![], apps_at: None, asleep: false, vol: 0, load: Value::Null, cpu: (0, 0), unread: HashSet::new(), timers: RefCell::new(vec![]), n: Cell::new(0), sock: sock.try_clone()?, calls: Cell::new(0), menu: None, nets: Value::Null, blues: Value::Null, clips: Value::Null, tunes: Value::Null, tuned: old, copying: None, asked: None, looks: 0, busy: None, trouble: None, vol_busy: None, vol_next: None, vol_mine: old };
+        apps: vec![], apps_at: None, asleep: false, vol: 0, load: Value::Null, cpu: (0, 0), unread: HashSet::new(), timers: RefCell::new(vec![]), n: Cell::new(0), sock: sock.try_clone()?, calls: Cell::new(0), menu: None, nets: Value::Null, blues: Value::Null, clips: Value::Null, tunes: Value::Null, tuned: old, copying: None, asked: None, looks: 0, busy: None, trouble: None, vol_busy: None, vol_next: None, vol_app: (String::new(), 0), vol_mine: old };
     let homes = std::fs::read_to_string(state_dir().join("dot.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object).unwrap_or(json!({}));
     let mut ui = Ui { e, mons: vec![], xdg: bind!(3)?, capture: bind!(3).ok(), ptr: Pointer::default(), keys: Keys { ctx: xkb::Context::new(xkb::CONTEXT_NO_FLAGS), state: None, rate: (0, 0), held: None, focus: false }, shape: None, shapes: bind!(1).ok(), rels: bind!(1).ok(),
         _ime: ime, ime_next: (None, None, 0), notifier: bind!(1).ok(), idle: None, seat, uid: 0, homes, first: false };

@@ -13,9 +13,9 @@ pub struct Action { pub id: &'static str, pub title: &'static str, pub about: &'
 const fn a(id: &'static str, title: &'static str, about: &'static str, args: &'static [Arg], risk: Risk) -> Action { Action { id, title, about, args, risk } }
 
 pub const ACTIONS: &[Action] = &[
-    a("audio.set_volume", "Set volume", "Set the volume of the current sound output.", &[Arg("level", Num(0., 100.), true, "Percent")], Change),
-    a("audio.change_volume", "Change volume", "Make it louder or quieter by some percent.", &[Arg("by", Num(-100., 100.), true, "Percent, negative for quieter")], Change),
-    a("audio.set_mute", "Mute", "Mute or unmute. Without \"on\" it switches.", &[Arg("on", Bool, false, "true to mute")], Change),
+    a("audio.set_volume", "Set volume", "Set the volume of the current sound output, or of one program.", &[Arg("level", Num(0., 100.), true, "Percent"), Arg("app", Text, false, "From audio.apps in the state. Without it, everything")], Change),
+    a("audio.change_volume", "Change volume", "Make it louder or quieter by some percent.", &[Arg("by", Num(-100., 100.), true, "Percent, negative for quieter"), Arg("app", Text, false, "From audio.apps in the state. Without it, everything")], Change),
+    a("audio.set_mute", "Mute", "Mute or unmute. Without \"on\" it switches.", &[Arg("on", Bool, false, "true to mute"), Arg("app", Text, false, "From audio.apps in the state. Without it, everything")], Change),
     a("workspace.go", "Go to workspace", "Show a workspace. When each monitor has its own ten, 1 to 10 moves all monitors together.", &[Arg("number", Num(1., 100.), true, "Workspace number")], Change),
     a("window.focus", "Focus window", "Bring a window to the front.", &[Arg("address", Text, true, "From the windows state")], Change),
     a("window.close", "Close window", "Ask a window to close. Unsaved work may be lost.", &[Arg("address", Text, true, "From the windows state")], Destructive),
@@ -54,10 +54,11 @@ pub const ACTIONS: &[Action] = &[
     a("system.shut_down", "Shut down", "Turn the computer off. Unsaved work may be lost.", &[], Destructive),
     a("dot.toggle", "Open the dot", "Open or close the dot on the monitor in use.", &[], Change),
     a("dot.open", "Show at the dot", "Open one fan at the dot, or close it if it is open: wifi, bluetooth, messages, media, calendar, clipboard or volume.", &[Arg("what", Text, true, "Which fan")], Change),
+    a("theme.set_avatar", "Theme of the avatar", "Let the avatar bring its own wallpaper, colours and window edges, if it has them. Only soft_cat has them so far. Kept in the config file.", &[Arg("on", Bool, true, "")], Change),
     a("dot.set_face", "Change the avatar", "Change how the dot looks: eyes, cat, black_cat, curled_cat, soft_cat, colon (a big clock) or hands (clock hands). Kept in the config file.", &[Arg("name", Text, true, "Which avatar")], Change),
     a("dot.close", "Close the dot", "Fold the dot away.", &[], Change),
-    a("dot.pick", "Ask to choose", "Show a list at the dot and return what the person chose.", &[Arg("options", List, true, "Lines to choose from"), Arg("prompt", Text, false, "Question to show")], Change),
-    a("dot.answer", "Answer the dot", "Answer an open question. Only for the person at the screen.", &[Arg("id", Num(1., 1e15), true, ""), Arg("choice", Num(-1., 1e6), true, "-1 to refuse")], Change),
+    a("dot.pick", "Ask to choose", "Show a list at the dot and return what the person chose.", &[Arg("options", List, true, "Lines to choose from"), Arg("prompt", Text, false, "Question to show"), Arg("icons", List, false, "A program or icon for each line"), Arg("tick", Text, false, "A last line to tick or not; the answer has it as \"tick\""), Arg("firm", Bool, false, "true to take leaving the list as a no")], Change),
+    a("dot.answer", "Answer the dot", "Answer an open question. Only for the person at the screen.", &[Arg("id", Num(1., 1e15), true, ""), Arg("choice", Num(-1., 1e6), true, "-1 to refuse"), Arg("tick", Bool, false, "Whether the last line is ticked")], Change),
 ];
 
 /// Arguments as they may be shown or written down: without passwords.

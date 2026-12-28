@@ -11,13 +11,23 @@ impl Link { pub fn send(&self, m: Msg) { let _ = self.0.send(m); self.1.wake(); 
 
 struct Client { s: UnixStream, buf: Vec<u8>, out: Vec<u8>, sub: bool, dead: bool }
 /// A question on screen. `run` is the action that starts if the answer is yes; without it the answer itself is the result.
-struct Ask { id: u64, token: u64, text: String, options: Vec<String>, run: Option<(String, Value)>, until: Instant }
+struct Ask { id: u64, token: u64, text: String, options: Vec<String>, icons: Value, tick: Value, firm: bool, run: Option<(String, Value)>, until: Instant }
 /// A program that waits for a password. The first in line is on screen, and its minute only starts then.
 struct Lock { id: u64, gate: Gate, note: String, busy: bool, tries: u32, until: Option<(Instant, u64)> }
+/// A screenshot is on the clipboard at once. The message about it has the picture and waits a while for more, then the file is gone.
+const SHOT: &str = r#"pidof slurp >/dev/null && exit; a=$(slurp) || exit; f=$(mktemp --suffix=.png -p "${XDG_RUNTIME_DIR:-/tmp}" sui-shot-XXXXXX) || exit; trap 'rm -f "$f"' EXIT
+grim -g "$a" "$f" && wl-copy -t image/png <"$f" || exit
+case $(notify-send -a Screenshot -t 12000 -h "string:image-path:$f" -A edit=Edit -A save=Save "Screenshot copied" "$(echo "${a#* }" | sed 's/x/ × /')") in
+edit) if command -v swappy >/dev/null; then swappy -f "$f"; else satty -f "$f"; fi;;
+save) d=$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME/Pictures")/Screenshots; n=Screenshot_$(date +%Y-%m-%d_%H.%M.%S).png
+if mkdir -p "$d" && cp "$f" "$d/$n"; then notify-send -a Screenshot -t 5000 "Screenshot saved" "Screenshots/$n"; else notify-send -a Screenshot "The screenshot could not be saved" "$d"; fi;;
+esac"#;
 const MINUTE: Duration = Duration::from_secs(60);
 struct Daemon {
     state: Map<String, Value>, hypr: Option<Hypr>, clients: HashMap<u64, Client>, waiting: HashMap<u64, (u64, Value)>, next: u64, asks: Vec<Ask>,
     audio: (Sender<audio::Cmd>, Wake), bus: (Sender<(u64, bus::Cmd)>, Wake), log: Option<std::fs::File>, cpu: (u64, u64), locks: VecDeque<Lock>, link: Link,
+    /// The person's own window edges, while the avatar has replaced them.
+    edges: Option<[String; 2]>,
 }
 const LIMIT: usize = 1 << 20;
 
@@ -63,12 +73,13 @@ impl Daemon {
     }
     fn cast(&mut self, v: &Value) { let l = format!("{v}\n"); for c in self.clients.values_mut().filter(|c| c.sub) { c.put(&l); } }
     fn refresh(&mut self) { if let Some((d, w)) = self.hypr.as_ref().map(Hypr::read) { self.set("desktop", d); self.set("windows", w); } }
-    fn show_asks(&mut self) { let v = json!(self.asks.iter().map(|a| json!({ "id": a.id, "text": a.text, "options": a.options, "approval": a.run.is_some() })).collect::<Vec<_>>()); self.set("asks", v); }
+    fn show_asks(&mut self) { let v = json!(self.asks.iter().map(|a| json!({ "id": a.id, "text": a.text, "options": a.options, "icons": a.icons, "tick": a.tick, "firm": a.firm, "approval": a.run.is_some() })).collect::<Vec<_>>()); self.set("asks", v); }
     fn show_lock(&mut self) {
         let v = self.locks.front_mut().map_or(Value::Null, |l| {
             // The clock time is for the countdown at the dot.
             let end = l.until.get_or_insert_with(|| (Instant::now() + MINUTE, SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs() + MINUTE.as_secs())).1;
-            json!({ "id": l.id, "text": l.gate.text, "user": l.gate.user, "other": l.gate.other, "program": l.gate.program, "note": l.note, "busy": l.busy, "until": end })
+            json!({ "id": l.id, "text": l.gate.text, "user": l.gate.user, "other": l.gate.other, "program": l.gate.program, "note": l.note, "busy": l.busy, "until": end,
+                "extra": l.gate.extra.as_ref().map(|x| json!({ "title": x.title, "choice": x.choice.as_ref().map(|c| json!({ "text": c.0, "on": c.1 })), "fresh": x.fresh, "confirm": x.confirm, "yes": x.yes, "no": x.no })) })
         });
         self.set("unlock", v);
     }
@@ -81,19 +92,38 @@ impl Daemon {
         self.show_lock();
     }
     /// Passwords come in here and nowhere else. This is not an action, so agents never see it and nothing writes it down.
-    fn unlock(&mut self, id: &Value, password: Option<&str>) -> Result<Value, String> {
+    fn unlock(&mut self, id: &Value, password: Option<&str>, tick: Option<bool>) -> Result<Value, String> {
         let l = self.locks.front_mut().filter(|l| *id == l.id).ok_or("that question is gone")?;
         let Some(p) = password.map(String::from) else { self.end_lock(0, Err("the person said no")); return Ok(json!(true)) };
         if l.busy { return Err("still checking the last one".into()); }
+        if let Some(x) = &l.gate.extra {
+            // The keyring judges it, and asks again or says that it is done.
+            if p.is_empty() != x.confirm { return Err("that is no answer".into()); }
+            (l.busy, l.until) = (true, None);
+            let _ = self.bus.0.send((0, bus::Cmd::Key(l.gate.cookie.clone(), p, tick)));
+            self.bus.1.wake();
+            self.show_lock();
+            return Ok(json!(true));
+        }
         (l.busy, l.until, l.tries) = (true, None, l.tries + 1);
         let (g, id, link) = (l.gate.clone(), l.id, self.link.clone());
         std::thread::Builder::new().stack_size(256 * 1024).spawn(move || link.send(Msg::Tried(id, polkit::check(&g, &p)))).map_err(|e| e.to_string())?;
         self.show_lock();
         Ok(json!(true))
     }
+    /// Gives the windows the edges of the avatar, or their own ones back. Nothing is written to Hyprland's files.
+    fn dress(&mut self) {
+        let Some(h) = &self.hypr else { return };
+        let r = match (crate::scene::edges(&self.state["config"]), &self.edges) {
+            (Some(new), old) => { if old.is_none() { self.edges = h.edges(); } h.set_edges(&new.map(String::from)) }
+            (None, Some(own)) => { let r = h.set_edges(own); self.edges = None; r }
+            _ => return,
+        };
+        if let Err(e) = r { eprintln!("sui: window edges: {e}"); }
+    }
     fn reload(&mut self) {
         match config::load() {
-            Ok(c) => { self.set("config", c); self.set("config_error", Value::Null); }
+            Ok(c) => { self.set("config", c); self.set("config_error", Value::Null); self.dress(); }
             Err(e) => { eprintln!("sui: {}: {e}. Keeping the last good settings.", config::path().display()); self.set("config_error", json!(e)); if !self.state.contains_key("config") { self.set("config", config::defaults()); } }
         }
     }
@@ -128,7 +158,7 @@ impl Daemon {
             if self.asks.len() >= 3 { return Some(Err("too many open questions".into())); }
             if !self.clients.values().any(|c| c.sub) { return Some(Err("nobody can approve this, because the dot is not running".into())); }
             let text = self.question(a, args);
-            self.asks.push(Ask { id: token, token, text, options: vec![], run: Some((id.into(), args.clone())), until: Instant::now() + Duration::from_secs(60) });
+            self.asks.push(Ask { id: token, token, text, options: vec![], icons: Value::Null, tick: Value::Null, firm: false, run: Some((id.into(), args.clone())), until: Instant::now() + Duration::from_secs(60) });
             self.show_asks();
             return None;
         }
@@ -140,12 +170,12 @@ impl Daemon {
         let (n, t, on) = (|k: &str| args[k].as_f64().unwrap_or(0.0), |k: &str| args[k].as_str().unwrap_or("").to_string(), args["on"].as_bool());
         let audio = |c| { let _ = self.audio.0.send(c); self.audio.1.wake(); None };
         let bus = |c| { let _ = self.bus.0.send((token, c)); self.bus.1.wake(); None };
-        let who = args["player"].as_str().map(String::from);
+        let (who, app) = (args["player"].as_str().map(String::from), args["app"].as_str().map(String::from));
         use bus::Cmd::*;
         match id {
-            "audio.set_volume" => return audio(audio::Cmd::Set(token, n("level").round())),
-            "audio.change_volume" => return audio(audio::Cmd::Change(token, n("by").round())),
-            "audio.set_mute" => return audio(audio::Cmd::Mute(token, on)),
+            "audio.set_volume" => return audio(audio::Cmd { token, app, what: audio::What::Set(n("level").round()) }),
+            "audio.change_volume" => return audio(audio::Cmd { token, app, what: audio::What::Change(n("by").round()) }),
+            "audio.set_mute" => return audio(audio::Cmd { token, app, what: audio::What::Mute(on) }),
             "media.toggle" => return bus(Media("PlayPause", who)),
             "media.next" => return bus(Media("Next", who)),
             "media.previous" => return bus(Media("Previous", who)),
@@ -169,8 +199,9 @@ impl Daemon {
             "tray.menu" => return bus(Menu(t("item"))),
             "tray.click" => return bus(Click(t("item"), n("id") as i32)),
             "dot.pick" => {
+                if !self.clients.values().any(|c| c.sub) { return Some(Err("the dot is not running".into())); }
                 let l = args["options"].as_array().unwrap().iter().take(1000).map(|v| v.as_str().unwrap_or("").to_string()).collect();
-                self.asks.push(Ask { id: token, token, text: t("prompt"), options: l, run: None, until: Instant::now() + Duration::from_secs(300) });
+                self.asks.push(Ask { id: token, token, text: t("prompt"), options: l, icons: args["icons"].clone(), tick: args["tick"].clone(), firm: args["firm"] == true, run: None, until: Instant::now() + Duration::from_secs(300) });
                 self.show_asks();
                 return None;
             }
@@ -178,7 +209,7 @@ impl Daemon {
                 let Some(i) = self.asks.iter().position(|a| a.id as f64 == n("id")) else { return Some(Err("that question is gone".into())) };
                 let (a, choice) = (self.asks.remove(i), n("choice"));
                 self.show_asks();
-                self.settle(a, choice as i64);
+                self.settle(a, choice as i64, args["tick"] == true);
                 return Some(Ok(json!(true)));
             }
             "theme.set_dark" => {
@@ -192,6 +223,7 @@ impl Daemon {
                 self.cast(&json!({ "event": "dot", "do": "open", "what": what }));
                 return Some(Ok(json!(true)));
             }
+            "theme.set_avatar" => { let r = config::change("avatar_theme", args["on"].clone()); if r.is_ok() { self.reload(); } return Some(r.map(|_| json!(true))); }
             "dot.set_face" => { let r = config::change("face", json!(t("name"))); if r.is_ok() { self.reload(); } return Some(r.map(|_| json!(true))); }
             "dot.toggle" | "dot.close" => { self.cast(&json!({ "event": "dot", "do": &id[4..] })); return Some(Ok(json!(true))); }
             _ => {}
@@ -208,7 +240,7 @@ impl Daemon {
                 let q: String = t("query").bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
                 spawn("xdg-open", &[&format!("{}{q}", conf("search"))])
             }
-            "screen.capture" => spawn("sh", &["-c", "a=$(slurp) && grim -g \"$a\" - | wl-copy -t image/png"]),
+            "screen.capture" => spawn("sh", &["-c", SHOT]),
             "system.lock" => spawn("sh", &["-c", "pidof hyprlock || exec hyprlock"]),
             "system.sleep" => spawn("systemctl", &["suspend"]),
             "system.log_out" => desk()?.exit(),
@@ -217,9 +249,9 @@ impl Daemon {
             _ => Err("not built yet".into()),
         })())
     }
-    fn settle(&mut self, a: Ask, choice: i64) {
+    fn settle(&mut self, a: Ask, choice: i64, tick: bool) {
         let r = match a.run {
-            None => match a.options.get(choice as usize) { Some(o) if choice >= 0 => Ok(json!({ "index": choice, "choice": o })), _ => Err("nothing was chosen".into()) },
+            None => match a.options.get(choice as usize) { Some(o) if choice >= 0 => Ok(if a.tick.is_null() { json!({ "index": choice, "choice": o }) } else { json!({ "index": choice, "choice": o, "tick": tick }) }), _ => Err("nothing was chosen".into()) },
             Some((id, args)) if choice == 1 => { let r = self.act(a.token, &id, &args); self.write_log("agent", &id, &args, r.as_ref().unwrap_or(&Ok(Value::Null))); match r { Some(r) => r, None => return } }
             Some((id, args)) => { let r = Err("the person said no".to_string()); self.write_log("agent", &id, &args, &r); r }
         };
@@ -252,7 +284,7 @@ impl Daemon {
                 if let Some(r) = self.call(t, v["action"].as_str().unwrap_or(""), &v["args"], &who) { self.finish(t, r); }
                 return;
             }
-            "unlock" => self.unlock(&v["lock"], v["password"].as_str()),
+            "unlock" => self.unlock(&v["lock"], v["password"].as_str(), v["tick"].as_bool()),
             o => Err(format!("unknown operation \"{o}\", use list, get, call or subscribe")),
         };
         self.answer(client, &v["id"], r);
@@ -321,7 +353,7 @@ pub fn run(ui: bool) -> Res<()> {
     { let (l, w) = (link.clone(), bw.clone()); small().name("bus".into()).spawn(move || bus::run(l, brx, w, ui))?; }
     { let l = link.clone(); small().name("camera".into()).spawn(move || crate::camera::run(l))?; }
 
-    let mut d = Daemon { state: Map::new(), hypr: Hypr::new(), clients: HashMap::new(), waiting: HashMap::new(), next: 0, asks: vec![], audio: (atx, aw), bus: (btx, bw), log: None, cpu: (0, 0), locks: VecDeque::new(), link };
+    let mut d = Daemon { state: Map::new(), hypr: Hypr::new(), clients: HashMap::new(), waiting: HashMap::new(), next: 0, asks: vec![], audio: (atx, aw), bus: (btx, bw), log: None, cpu: (0, 0), locks: VecDeque::new(), link, edges: None };
     d.reload();
     for k in ["audio", "media", "network", "bluetooth", "unlock"] { d.set(k, Value::Null); }
     for k in ["asks", "tray", "windows", "microphone", "camera"] { d.set(k, json!([])); }
@@ -352,8 +384,15 @@ pub fn run(ui: bool) -> Res<()> {
         while let Ok(m) = rx.try_recv() { match m {
             Msg::Set(k, v) => d.set(k, v),
             Msg::Done(t, r) => d.finish(t, r),
-            Msg::Gate(gate) => { d.next += 1; d.locks.push_back(Lock { id: d.next, gate, note: String::new(), busy: false, tries: 0, until: None }); d.show_lock(); }
-            Msg::GateGone(k) => if let Some(i) = d.locks.iter().position(|l| l.gate.cookie == k) { d.end_lock(i, Err("the program gave up")) },
+            Msg::Gate(gate) => {
+                let note = gate.extra.as_ref().map(|x| x.note.clone()).unwrap_or_default();
+                match d.locks.iter_mut().find(|l| l.gate.cookie == gate.cookie) {
+                    Some(l) => (l.gate, l.note, l.busy, l.until) = (gate, note, false, None),
+                    None => { d.next += 1; d.locks.push_back(Lock { id: d.next, gate, note, busy: false, tries: 0, until: None }) }
+                }
+                d.show_lock();
+            }
+            Msg::GateGone(k) => if let Some(i) = d.locks.iter().position(|l| l.gate.cookie == k) { let r = if d.locks[i].busy && d.locks[i].gate.extra.is_some() { Ok(()) } else { Err("the program gave up") }; d.end_lock(i, r) },
             Msg::Tried(id, r) => if let Some(i) = d.locks.iter().position(|l| l.id == id) { match r {
                 Ok(()) => d.end_lock(i, Ok(())),
                 Err(_) if d.locks[i].tries >= 3 => d.end_lock(i, Err("three wrong passwords")),
@@ -368,8 +407,8 @@ pub fn run(ui: bool) -> Res<()> {
             let text = String::from_utf8_lossy(&evbuf[..end]).into_owned();
             evbuf.drain(..end);
             let names: Vec<&str> = text.lines().filter_map(|l| l.split(">>").next()).collect();
-            if names.contains(&"configreloaded") { if let Some(h) = &d.hypr { h.rules(); } }
-            const NOW: &[&str] = &["workspacev2", "focusedmonv2", "openwindow", "closewindow", "movewindowv2", "fullscreen", "activewindowv2", "monitoraddedv2", "monitorremovedv2", "moveworkspacev2", "destroyworkspacev2"];
+            if names.contains(&"configreloaded") { if let Some(h) = &d.hypr { h.rules(); } d.edges = None; d.dress(); }
+            const NOW: &[&str] = &["workspacev2", "focusedmonv2", "openwindow", "closewindow", "movewindowv2", "fullscreen", "activewindowv2", "monitoraddedv2", "monitorremovedv2", "moveworkspacev2", "destroyworkspacev2", "activespecialv2", "pin"];
             if names.iter().any(|n| NOW.contains(n)) { title_due = None; d.refresh(); }
             // Some programs change their title many times a second.
             else if names.contains(&"windowtitlev2") { title_due.get_or_insert(Instant::now() + Duration::from_secs(1)); }
@@ -393,7 +432,7 @@ pub fn run(ui: bool) -> Res<()> {
             if n != d.asks.len() { d.show_asks(); }
         }
         let now = Instant::now();
-        while let Some(i) = d.asks.iter().position(|a| a.until <= now) { let a = d.asks.remove(i); d.show_asks(); d.settle(a, -1); }
+        while let Some(i) = d.asks.iter().position(|a| a.until <= now) { let a = d.asks.remove(i); d.show_asks(); d.settle(a, -1, false); }
         if d.locks.front().is_some_and(|l| l.until.is_some_and(|u| u.0 <= now)) { d.end_lock(0, Err("nobody answered in time")); }
         if title_due.is_some_and(|t| t <= now) { title_due = None; d.refresh(); }
         if child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) {

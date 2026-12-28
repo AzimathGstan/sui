@@ -60,6 +60,7 @@ pub fn hits(q: &str, apps: &[App], st: &serde_json::Map<String, Value>) -> Vec<H
     if on("network", "wifi") { add("Wi-Fi networks", "wifi internet connect", "wifi", "Show Wi-Fi networks?".into(), "", ":wifi", Value::Null, false); }
     if on("bluetooth", "on") { add("Bluetooth devices", "headphones connect pair", "bt", "Show Bluetooth devices?".into(), "", ":bt", Value::Null, false); }
     add("Calendar", "date month week today", "cal", "Show the calendar?".into(), "", ":cal", Value::Null, false);
+    if st.get("config").and_then(|c| crate::scene::colors(c["face"].as_str()?)).is_some() { let on = on("config", "avatar_theme"); add("Theme of the avatar", "theme avatar wallpaper colours colors scene", "cat", if on { "Take off the avatar's theme?" } else { "Put on the avatar's theme?" }.into(), "Done.", "theme.set_avatar", json!({ "on": !on }), false); }
     add("Avatar", "face cat look character dot eyes clock", "cat", "Change the avatar?".into(), "", ":face", Value::Null, false);
     add("Clipboard", "copied history paste", "clip", "Show what was copied?".into(), "", ":clips", Value::Null, false);
     if st.get("media").is_some_and(|v| !v.is_null()) { add("Media player", "music song seek", "play", "Show the player?".into(), "", ":media", Value::Null, false); }

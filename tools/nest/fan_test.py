@@ -43,5 +43,5 @@ at=lambda:layers()['T1']['sui-dot'][:2]
 p0=at();sh(S+' call dot.toggle');wait(fan);time.sleep(.4);subprocess.run(['wtype','-M','ctrl','-k','Up','-m','ctrl']);time.sleep(.7);shot('p2');ok('Ctrl and arrows move the dot, fan open',at()[0]==p0[0] and at()[1]<p0[1]-300 and fan(),(p0,at()));subprocess.run(['wtype','-M','ctrl','-k','Left','-m','ctrl']);time.sleep(.7);shot('p3');typ('calc');time.sleep(.3);ok('and the keyboard still works there',fan());closed();time.sleep(.6);sh(S+' call dot.toggle');wait(fan);time.sleep(.4)
 for k in('Down','Down','Right'): subprocess.run(['wtype','-M','ctrl','-k',k,'-m','ctrl']);time.sleep(.35)
 closed();ok('and home again',at()==p0 and json.load(open(T+'/rst/sui/dot.json'))['T1']==[1.0,1.0],at())
-f.terminate();ok('still one of each running',len(sh('pgrep -f "nest/sui-t (daemon|ui)"').split())==2)
+f.terminate();ok('still one of each running',len(sh(f'pgrep -f "{T}/sui-t (daemon|ui)"').split())==2)
 print(f'{sum(R)}/{len(R)}')

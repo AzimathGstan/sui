@@ -1,0 +1,106 @@
+//! A wallpaper for an avatar, drawn by code: no picture file, and sharp on every monitor. It stands still.
+use crate::paint::Rgb;
+use cairo::{Context, LinearGradient};
+use std::f64::consts::PI;
+
+/// The colours of sui that go with it, for the avatars that have a scene.
+pub fn colors(face: &str) -> Option<[(&'static str, &'static str); 11]> {
+    (face == "soft_cat").then_some([("solid", "#261c2b"), ("raised", "#35283c"), ("hover", "#4d3c56"), ("line", "#6f5a7a"), ("ink", "#f8e8ee"), ("mute", "#c6adbd"),
+        ("accent", "#f6b1c3"), ("on_accent", "#2b1a2c"), ("alert", "#ff8468"), ("good", "#8ccf9f"), ("mine", "#6b3f5c")])
+}
+/// The edge of the window in front, and of the others, as Hyprland writes colours.
+pub fn edges(c: &serde_json::Value) -> Option<[&'static str; 2]> { (c["avatar_theme"] == true && c["face"] == "soft_cat").then_some(["rgba(f6b1c3cc)", "rgba(6f5a7a66)"]) }
+fn hex(c: u32) -> Rgb { ((c >> 16) as f64 / 255.0, (c >> 8 & 255) as f64 / 255.0, (c & 255) as f64 / 255.0) }
+fn fill(cr: &Context, c: u32, a: f64) { let c = hex(c); cr.set_source_rgba(c.0, c.1, c.2, a); let _ = cr.fill(); }
+trait Quad { fn quad(&self, x1: f64, y1: f64, x: f64, y: f64); }
+impl Quad for Context {
+    /// A curve with one handle.
+    fn quad(&self, x1: f64, y1: f64, x: f64, y: f64) { let (x0, y0) = self.current_point().unwrap_or((x, y)); let f = |a: f64, b: f64| a + (b - a) * 2.0 / 3.0; self.curve_to(f(x0, x1), f(y0, y1), f(x, x1), f(y, y1), x, y); }
+}
+fn round(cr: &Context, x: f64, y: f64, r: f64) { cr.new_path(); cr.arc(x, y, r, 0.0, 2.0 * PI); }
+
+/// Where the large avatar belongs in its scene: its middle, and how large one unit of it is. The scene is drawn around this place.
+pub fn place(face: &str, w: f64, h: f64) -> Option<(f64, f64, f64)> {
+    let z = crate::wall::size(face, w, h);
+    // The numbers under the cat end 42 units below its middle, and stand on the hill.
+    (face == "soft_cat").then(|| ((w * 0.67).min(w - 56.0 * z).max(w / 2.0), h * 0.81 - 42.0 * z, z))
+}
+/// Draws the scene of an avatar, `w` by `h` large. False when it has none yet.
+pub fn draw(cr: &Context, face: &str, w: f64, h: f64) -> bool { if face == "soft_cat" { dusk(cr, w, h); true } else { false } }
+
+/// Soft: dusk over hills that look like cushions, in the plum of its fur.
+fn dusk(cr: &Context, w: f64, h: f64) {
+    let u = w.min(h) / 100.0;
+    let Some((cx, cy, z)) = place("soft_cat", w, h) else { return };
+    let ground = cy + 42.0 * z;
+    let sky = LinearGradient::new(0.0, 0.0, 0.0, h * 0.8);
+    for (at, c) in [(0.0, 0x4a3a66), (0.38, 0x8a5c86), (0.7, 0xd98c9c), (1.0, 0xf7c3a6)] { let c = hex(c); sky.add_color_stop_rgb(at, c.0, c.1, c.2); }
+    let _ = cr.set_source(&sky); let _ = cr.paint();
+    // A few stars, high up. The same ones every time.
+    let mut n = 7u32;
+    let mut next = || { n = n.wrapping_mul(1_103_515_245).wrapping_add(12345); (n >> 16 & 0x7fff) as f64 / 32768.0 };
+    for _ in 0..24 { let (x, y, r) = (next() * w, next().powf(1.3) * h * 0.2, 0.12 + 0.16 * next()); round(cr, x, y, r * u); fill(cr, 0xffeedd, 0.8 - 2.6 * y / h); }
+    // The low sun, with two soft rings around it.
+    let (sx, sy) = (w * 0.30, h * 0.55);
+    for (r, a) in [(25.0, 0.10), (18.5, 0.16), (12.5, 1.0)] { round(cr, sx, sy, r * u); fill(cr, 0xffe3c2, a); }
+    // Clouds: a flat bottom with round tops.
+    for (x, y, s, a) in [(0.62, 0.27, 1.0, 0.50), (0.13, 0.36, 0.72, 0.42), (0.88, 0.45, 0.62, 0.38)] {
+        let (x, y, s) = (x * w, y * h, s * u);
+        cr.new_path();
+        for (dx, r) in [(-9.0, 3.0), (-4.0, 5.0), (2.5, 6.4), (8.5, 4.0), (12.5, 2.4)] { cr.new_sub_path(); cr.arc(x + dx * s, y, r * s, PI, 2.0 * PI); cr.close_path(); }
+        fill(cr, 0xffd9d2, a);
+    }
+    // Cushions, from the far ones to the near ones: the middle, half the width, the top, the colour of the top and of the bottom.
+    for (at, half, top, light, dark) in [
+        (0.06, 0.34, 0.640, 0xc27d97, 0xa9698c), (0.56, 0.40, 0.655, 0xb97693, 0xa06388), (1.02, 0.33, 0.625, 0xc27d97, 0xa9698c),
+        (0.30, 0.42, 0.735, 0x94587f, 0x7c4a74), (0.84, 0.40, 0.715, 0x8d547c, 0x754670),
+        (0.02, 0.50, 0.800, 0x694068, 0x54345a), (cx / w, 0.60, (ground - 2.6 * z) / h, 0x6a4169, 0x452b4d),
+    ] {
+        let (x, r, y) = (at * w, half * w, top * h);
+        let g = LinearGradient::new(0.0, y, 0.0, y + 0.22 * h);
+        for (at, c) in [(0.0, light), (1.0, dark)] { let c = hex(c); g.add_color_stop_rgb(at, c.0, c.1, c.2); }
+        let tall = (0.36 * r).min(0.2 * h);
+        cr.new_path();
+        cr.move_to(x - r, h); cr.line_to(x - r, y + tall);
+        cr.curve_to(x - r, y + 0.25 * tall, x - 0.55 * r, y, x, y); cr.curve_to(x + 0.55 * r, y, x + r, y + 0.25 * tall, x + r, y + tall);
+        cr.line_to(x + r, h); cr.close_path();
+        let _ = cr.set_source(&g); let _ = cr.fill();
+        // A sewn seam along the edge of the near ones.
+        if light == 0x694068 || light == 0x6a4169 {
+            let (r, y) = (r - 2.4 * u, y + 2.4 * u);
+            cr.new_path(); cr.move_to(x - r, y + tall); cr.curve_to(x - r, y + 0.25 * tall, x - 0.55 * r, y, x, y); cr.curve_to(x + 0.55 * r, y, x + r, y + 0.25 * tall, x + r, y + tall);
+            cr.set_line_cap(cairo::LineCap::Round); cr.set_line_width(0.28 * u); cr.set_dash(&[1.5 * u, 1.3 * u], 0.0);
+            let c = hex(0xe9b4c4); cr.set_source_rgba(c.0, c.1, c.2, 0.30); let _ = cr.stroke(); cr.set_dash(&[], 0.0);
+        }
+    }
+    // The cushion gives way where the cat lies, and the low sun throws a shadow to the other side.
+    let _ = cr.save(); cr.translate(cx + 3.0 * z, ground + 0.8 * z); cr.scale(56.0 * z, 6.5 * z);
+    let g = cairo::RadialGradient::new(0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    for (at, a) in [(0.0, 0.62), (0.6, 0.42), (1.0, 0.0)] { g.add_color_stop_rgba(at, 0.13, 0.07, 0.16, a); }
+    let _ = cr.set_source(&g); round(cr, 0.0, 0.0, 1.0); let _ = cr.fill(); let _ = cr.restore();
+    // Grass beside it, and further away.
+    for (x, y, s) in [(cx - 60.0 * z, ground + 3.0 * z, 1.0), (cx + 57.0 * z, ground + 5.0 * z, 0.8), (cx - 78.0 * z, ground + 9.0 * z, 0.7)] {
+        for (lean, tall) in [(-5.0, 9.0), (-1.5, 14.0), (2.5, 11.5), (6.0, 7.5)] {
+            let (s, x) = (s * z, x + lean * 0.35 * s * z);
+            cr.new_path(); cr.move_to(x - 0.9 * s, y); cr.quad(x - 0.5 * s, y - tall * 0.6 * s, x + lean * s, y - tall * s); cr.quad(x + 1.1 * s, y - tall * 0.5 * s, x + 0.9 * s, y); cr.close_path();
+            fill(cr, 0x8f5a83, 1.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// `SUI_SHEET=dir cargo test scene` saves the pictures to look at.
+    #[test]
+    fn fills_every_shape_of_monitor() {
+        for (w, h) in [(1920, 1080), (1080, 1920), (3440, 1440)] {
+            let mut s = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).unwrap();
+            assert!(draw(&Context::new(&s).unwrap(), "soft_cat", w as f64, h as f64));
+            if let Some(d) = std::env::var_os("SUI_SHEET") { s.write_to_png(&mut std::fs::File::create(std::path::Path::new(&d).join(format!("scene-{w}.png"))).unwrap()).unwrap(); }
+            assert!(s.data().unwrap().chunks(4).all(|p| p[3] == 255), "{w}x{h} has holes");
+        }
+        for (_, c) in colors("soft_cat").unwrap() { assert!(crate::config::color(c).is_some()); }
+        for (f, _) in crate::config::FACES { assert_eq!(colors(f).is_some(), f == "soft_cat"); }
+    }
+}

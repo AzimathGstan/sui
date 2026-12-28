@@ -11,7 +11,10 @@ type Begin = (String, String, String, HashMap<String, String>, String, Vec<(Stri
 
 /// One request for a password. `other` means that it is somebody else's password, usually root's.
 #[derive(Clone)]
-pub struct Gate { pub cookie: String, pub text: String, pub user: String, pub other: bool, pub program: String }
+pub struct Gate { pub cookie: String, pub text: String, pub user: String, pub other: bool, pub program: String, pub extra: Option<Extra> }
+/// What only the keyring asks: a box to tick, a new password, which has to be typed twice, or just yes or no.
+#[derive(Clone)]
+pub struct Extra { pub title: String, pub note: String, pub choice: Option<(String, bool)>, pub fresh: bool, pub confirm: bool, pub yes: String, pub no: String }
 /// Requests that polkit still waits for, and whether polkit knows about us.
 #[derive(Default)]
 pub struct Agent { pub on: bool, open: Vec<(String, Message)> }
@@ -74,7 +77,7 @@ fn gate((_, text, _, details, cookie, who): Begin) -> Option<Gate> {
     let id = ids.iter().find(|i| **i == me).or(ids.first())?;
     let pid = details.get("polkit.subject-pid").or(details.get("polkit.caller-pid")).and_then(|p| p.parse::<u32>().ok());
     let program = pid.and_then(|p| std::fs::read_to_string(format!("/proc/{p}/comm")).ok()).unwrap_or_default().trim().to_string();
-    Some(Gate { cookie, text: text.trim().chars().take(400).collect(), user: user(*id)?, other: *id != me, program })
+    Some(Gate { cookie, text: text.trim().chars().take(400).collect(), user: user(*id)?, other: *id != me, program, extra: None })
 }
 
 /// Asks polkit's helper whether the password is right. The helper is started now and not while the person is still typing: one that

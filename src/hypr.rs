@@ -13,6 +13,12 @@ fn lua(s: &str) -> String {
     }
     o + "\""
 }
+/// Hyprland answers "77cac5c7 0deg", with the opacity first, or several colours before the angle.
+fn edge(s: &str) -> Option<String> {
+    let (c, angle): (Vec<&str>, Vec<&str>) = s.split_whitespace().partition(|w| !w.ends_with("deg"));
+    let c: Vec<String> = c.iter().map(|c| u32::from_str_radix(c, 16).ok().map(|v| format!("rgba({:06x}{:02x})", v & 0xff_ffff, v >> 24))).collect::<Option<_>>()?;
+    match c.len() { 0 => None, 1 => Some(c[0].clone()), _ => Some(format!("{{ colors = {{ {} }}, angle = {} }}", c.iter().map(|c| lua(c)).collect::<Vec<_>>().join(", "), angle.first()?.trim_end_matches("deg").parse::<i32>().ok()?)) }
+}
 fn address(a: &str) -> Result<String, String> {
     let h = a.strip_prefix("0x").unwrap_or(a);
     if h.is_empty() || !h.chars().all(|c| c.is_ascii_hexdigit()) { return Err("that is not a window address".into()); }
@@ -55,7 +61,9 @@ impl Hypr {
             let base = if active > 0 { (active - 1) / 10 * 10 } else { 0 };
             let list: Vec<Value> = (base + 1..=base + 10).map(|id| json!({ "id": id, "app": recent(id).map(|c| c["class"].clone()) })).collect();
             let full = spaces.iter().any(|s| s["id"] == active && s["hasfullscreen"] == true) && recent(active).is_some_and(|c| c["fullscreen"].as_i64().unwrap_or(0) >= 2);
-            json!({ "name": m["name"], "focused": m["focused"], "active": active, "full": full, "list": list,
+            // Nothing to see but the wallpaper: no window here, none that is pinned to every workspace, and no scratchpad on top.
+            let empty = recent(active).is_none() && m["specialWorkspace"]["id"].as_i64().unwrap_or(0) == 0 && !clients.iter().any(|c| c["pinned"] == true && c["monitor"] == m["id"]);
+            json!({ "name": m["name"], "at": [m["x"], m["y"]], "focused": m["focused"], "active": active, "full": full, "empty": empty, "list": list,
                     "window": recent(active).map(|c| json!({ "title": c["title"], "app": c["class"], "address": c["address"] })) })
         }).collect();
         let windows: Vec<Value> = clients.iter().map(|c| json!({ "address": c["address"], "title": c["title"], "app": c["class"], "workspace": c["workspace"]["id"] })).collect();
@@ -85,6 +93,15 @@ impl Hypr {
     pub fn close(&self, a: &str) -> Result<Value, String> { self.eval(&format!("hl.dispatch(hl.dsp.window.close({{ window = {} }}))", address(a)?)) }
     /// Programs are started by the compositor, so they outlive sui.
     pub fn exec(&self, cmd: &str) -> Result<Value, String> { self.eval(&format!("hl.dispatch(hl.dsp.exec_cmd({}))", lua(cmd))) }
+    /// The colours of the window edges, for the one in front and for the others, ready for `set_edges`.
+    pub fn edges(&self) -> Option<[String; 2]> {
+        let get = |k: &str| edge(self.json(&format!("getoption general:col.{k}_border"))["gradient"].as_str()?);
+        Some([get("active")?, get("inactive")?])
+    }
+    pub fn set_edges(&self, c: &[String; 2]) -> Result<Value, String> {
+        let f = |s: &String| if s.starts_with('{') { s.clone() } else { lua(s) };
+        self.eval(&format!("hl.config({{ general = {{ col = {{ active_border = {}, inactive_border = {} }} }} }})", f(&c[0]), f(&c[1])))
+    }
     pub fn exit(&self) -> Result<Value, String> { self.eval("hl.dispatch(hl.dsp.exit())") }
     /// sui animates itself, so its layers must not fade in as well. This lasts until Hyprland reloads and touches no file.
     /// The whole name has to match. Without this rule the desktop's own pop animation shows a second, shifted dot whenever a fan opens or closes.
@@ -94,6 +111,12 @@ impl Hypr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn window_edges() {
+        assert_eq!(super::edge("77cac5c7 0deg").unwrap(), "rgba(cac5c777)");
+        assert_eq!(super::edge("ff112233 80445566 45deg").unwrap(), "{ colors = { \"rgba(112233ff)\", \"rgba(44556680)\" }, angle = 45 }");
+        assert!(super::edge("").is_none() && super::edge("oops 0deg").is_none());
+    }
     #[test]
     fn quoting() {
         assert_eq!(lua("a\"b\\c\n"), "\"a\\\"b\\\\c\\010\"");

@@ -49,8 +49,8 @@ sh(S+' call dot.toggle');wait(fan);time.sleep(.5);vp('m',*arc(7),'w',150,'l');ti
 ok('click on the workspace arc moves there',a1!=a0 and a1%10==8,(a0,a1));closed()
 def ring(i,r=82):
     a=math.radians(-135+(-40.5+27*i));return D[0]+math.cos(a)*r,D[1]+math.sin(a)*r
-sh(S+' call dot.toggle');wait(fan);time.sleep(.5);vp('m',*ring(2),'w',100,'l','w',350,'m',*[D[0]+math.cos(math.radians(-135-30))*130,D[1]+math.sin(math.radians(-135-30))*130],'d','g',D[0]+math.cos(math.radians(-135+30))*130,D[1]+math.sin(math.radians(-135+30))*130,300,'u');time.sleep(.3);shot('u3')
-ok('dragging the dial sets the volume',80<=lvl()<=95,lvl());closed()
+sh(S+' call dot.toggle');wait(fan);time.sleep(.5);vp('m',*ring(2),'w',100,'l');time.sleep(.9);v=lvl();vp('m',1142+88,662-108-35-38+19,'l');time.sleep(.4);shot('u3')
+ok('the plus on the card makes it louder',lvl()==v+5,(v,lvl()));closed()
 v=lvl();time.sleep(.6);vp('m',*D,'w',100,'s',2,'w',100);ok('scrolling on the dot changes the volume',wait(lambda:lvl()<v),(v,lvl()));vp('m',300,300);time.sleep(1.5)
 vp('m',*D,'w',50,'d','g',200,150,400,'u');ok('dragging moves the dot, and near an edge it goes on to the edge',wait(lambda:abs(dot()[0]-170)<14 and dot()[1]==6),dot());time.sleep(.7);ok('its place is remembered','T1' in open(T+'/rst/sui/dot.json').read())
 vp('m',640,400);sh(S+' call dot.toggle');wait(fan);time.sleep(.5);shot('u4');closed();time.sleep(.3)
@@ -67,7 +67,7 @@ print('     notes left',len(get('notifications.list')));sh(S+' call notification
 # questions
 p=bus(f"printf 'red\\ngreen\\nblue\\n' | SUI_SOCKET={T}/r.sock {S} pick --prompt 'Which colour?'");ok('a script can ask',wait(fan));time.sleep(.4);shot('u9');typ('gre');time.sleep(.2);key('Return');ok('and gets the answer',p.communicate(timeout=4)[0].strip()=='green');wait(lambda:not fan())
 # crash of the drawing side
-pid=sh(f'pgrep -f "nest/sui-t ui"').split();sh(S+' call audio.set_volume --level 47');sh('kill -9 '+pid[0]);t=time.time();ok('the dot comes back after a crash',wait(lambda:pid[0] not in sh('pgrep -f "nest/sui-t ui"').split() and len(layers().get('T1',{}))>0,3));print(f'     after {time.time()-t:.2f} s');ok('nothing was lost',lvl()==47 and dot()==HOME);time.sleep(1.2)
+pid=sh(f'pgrep -f "{T}/sui-t ui"').split();sh(S+' call audio.set_volume --level 47');sh('kill -9 '+pid[0]);t=time.time();ok('the dot comes back after a crash',wait(lambda:pid[0] not in sh(f'pgrep -f "{T}/sui-t ui"').split() and len(layers().get('T1',{}))>0,3));print(f'     after {time.time()-t:.2f} s');ok('nothing was lost',lvl()==47 and dot()==HOME);time.sleep(1.2)
 # config
 open(T+'/rcfg/sui/config.json','w').write('{"face":"hands"}');time.sleep(.6);shot('v1');open(T+'/rcfg/sui/config.json','w').write('{"face":"colon"}');time.sleep(.6);shot('v2');open(T+'/rcfg/sui/config.json','w').write('{}');time.sleep(.6);ok('settings change live',sh(S+' get config.face')=='eyes')
 # monitors

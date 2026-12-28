@@ -71,6 +71,47 @@ pub fn run(cmd: &str, a: &[String]) -> Res<()> {
     Ok(())
 }
 
+/// The windows that may be shared: the number, the program and the title of each.
+fn shared(l: &str) -> Vec<(&str, &str, &str)> { l.split("[HA>]").filter_map(|w| { let (id, w) = w.split_once("[HC>]")?; let (class, w) = w.split_once("[HT>]")?; Some((id, class, w.split_once("[HE>]")?.0)) }).filter(|w| w.0.parse::<u32>().is_ok()).collect() }
+/// What to call the screens: by where they stand, if there are two.
+fn places(at: &[(i64, i64)]) -> Vec<String> {
+    match at {
+        [_] => vec!["The whole screen".into()],
+        [a, b] if a.0 != b.0 => [a.0 < b.0, b.0 < a.0].map(|l| if l { "Left screen" } else { "Right screen" }.into()).to_vec(),
+        [a, b] if a.1 != b.1 => [a.1 < b.1, b.1 < a.1].map(|l| if l { "Upper screen" } else { "Lower screen" }.into()).to_vec(),
+        l => (1..=l.len()).map(|n| format!("Screen {n}")).collect(),
+    }
+}
+/// Asks at the dot what a program may see, and says it the way xdg-desktop-portal-hyprland wants to hear it. `always` means the settings already allow it to be remembered.
+pub fn share(windows: &str, always: bool) -> Res<()> {
+    let ask = || -> Res<Option<(String, bool)>> {
+        let mut s = Socket::open()?;
+        let mons = s.ask(json!({ "op": "get", "path": "desktop.monitors" }))??;
+        let mons: Vec<(&str, (i64, i64))> = mons.as_array().into_iter().flatten().filter_map(|m| Some((m["name"].as_str()?, (m["at"][0].as_i64()?, m["at"][1].as_i64()?)))).collect();
+        if mons.is_empty() { return Err("no screens".into()); }
+        let wins = shared(windows);
+        let names = places(&mons.iter().map(|m| m.1).collect::<Vec<_>>());
+        let options: Vec<String> = names.into_iter().chain(["Choose an area".into()]).chain(wins.iter().map(|w| match (w.1, w.2) { (c, "") => c.into(), (c, t) if c.is_empty() || t.to_lowercase().contains(&c.to_lowercase()) => t.into(), (c, t) => format!("{c}: {t}") })).collect();
+        let icons: Vec<&str> = mons.iter().map(|_| "@screen").chain(["@snip"]).chain(wins.iter().map(|w| w.1)).collect();
+        let mut q = json!({ "prompt": "What do you want to share?", "options": options, "icons": icons, "firm": true });
+        if !always { q["tick"] = json!("Do not ask this program again"); }
+        let r = match s.ask(json!({ "op": "call", "action": "dot.pick", "args": q, "from": "script" }))? { Ok(r) => r, Err(e) if e == "nothing was chosen" => return Ok(None), Err(e) => return Err(e.into()) };
+        let n = r["index"].as_u64().unwrap_or(0) as usize;
+        let what = if let Some(m) = mons.get(n) { format!("screen:{}", m.0) } else if n > mons.len() { format!("window:{}", wins.get(n - mons.len() - 1).ok_or("no such window")?.0) } else {
+            let o = std::process::Command::new("slurp").args(["-f", "%o@%X,%Y,%w,%h"]).output()?;
+            if !o.status.success() { return Ok(None); }
+            format!("region:{}", String::from_utf8_lossy(&o.stdout).trim())
+        };
+        Ok(Some((what, always || r["tick"] == true)))
+    };
+    match ask() {
+        Ok(Some((what, keep))) => { println!("[SELECTION]{}/{what}", if keep { "r" } else { "" }); Ok(()) }
+        Ok(None) => std::process::exit(1),
+        // Without the dot, the plain window is better than nothing.
+        Err(e) => { use std::os::unix::process::CommandExt; eprintln!("sui: {e}"); Err(std::process::Command::new("hyprland-share-picker").args(always.then_some("--allow-token")).exec().into()) }
+    }
+}
+
 /// A small Model Context Protocol server. Each action becomes one tool.
 pub fn mcp() -> Res<()> {
     let mut sock: Option<Socket> = None;
@@ -120,6 +161,14 @@ pub fn mcp() -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sharing() {
+        assert_eq!(shared("12[HC>]kitty[HT>]a title[HE>]99[HA>]7[HC>][HT>][HE>]0[HA>]"), [("12", "kitty", "a title"), ("7", "", "")]);
+        assert!(shared("").is_empty() && shared("x[HC>]a[HT>]b[HE>]0[HA>]").is_empty());
+        assert_eq!(places(&[(1920, 0), (0, 0)]), ["Right screen", "Left screen"]);
+        assert_eq!(places(&[(0, 0), (0, 1080)]), ["Upper screen", "Lower screen"]);
+        assert_eq!((places(&[(0, 0)]).len(), places(&[(0, 0); 3]).len()), (1, 3));
+    }
     #[test]
     fn command_line() {
         let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();

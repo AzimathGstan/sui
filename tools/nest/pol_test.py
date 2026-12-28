@@ -17,5 +17,5 @@ x=subprocess.run(['busctl','--address=unix:path='+T+'/sys.sock','call',re.search
 ok('only polkit itself can make it ask',x.returncode!=0 and get('unlock')==True,x.stdout+x.stderr)
 g=open(T+'/rst/sui/actions.log').read();ok('no password in the log','horse' not in g and 'wrong"' not in g and 'three wrong passwords' in g,g)
 t=time.time();a=ask('Nobody answers this one');wait(fan);time.sleep(3);shot('l8');r=a.communicate(timeout=70)[0];s=float(re.search(r' ([\d.]+)"',r)[1]);ok('after a minute it gives up by itself','Cancelled' in r and 59<s<62 and wait(lambda:not fan()),r)
-ok('still one of each running',len(sh('pgrep -f "nest/sui-t (daemon|ui)"').split())==2)
+ok('still one of each running',len(sh(f'pgrep -f "{T}/sui-t (daemon|ui)"').split())==2)
 print(f'{sum(R)}/{len(R)}')

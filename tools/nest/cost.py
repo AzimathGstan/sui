@@ -1,5 +1,5 @@
 from lib import *
-def pids(): return [int(x) for x in sh('pgrep -f "nest/sui-t (daemon|ui)"').split() if open(f'/proc/{x}/comm').read().strip()=="sui-t"]
+def pids(): return [int(x) for x in sh(f'pgrep -f "{T}/sui-t (daemon|ui)"').split() if open(f'/proc/{x}/comm').read().strip()=="sui-t"]
 def mem():
     o=[]
     for p in pids():

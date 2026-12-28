@@ -16,6 +16,10 @@ pub fn defaults() -> Value {
         "sleep_after": 40,
         "popups": true,
         "wallpaper": "",
+        // The avatar brings its own wallpaper, colours and window edges, when it has them.
+        "avatar_theme": false,
+        // The tests keep the dot small, because their screens are empty.
+        "wall_clock": std::env::var_os("SUI_SMALL").is_none(),
         "terminal": "kitty",
         "search": "https://duckduckgo.com/?q=",
         "colors": { "solid": "#1b1b1b", "raised": "#2c2926", "hover": "#45403b", "line": "#5c554d", "ink": "#f3e3cf",
@@ -45,6 +49,8 @@ fn merge(base: &mut Map<String, Value>, user: &Map<String, Value>, at: &str) -> 
 pub fn check(text: &str) -> Result<Value, String> {
     let user: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
     let mut c = defaults();
+    // The colours of the avatar replace ours. The person's own ones still win.
+    if user["avatar_theme"] == true { for (k, v) in user["face"].as_str().and_then(crate::scene::colors).into_iter().flatten() { c["colors"][k] = json!(v); } }
     merge(c.as_object_mut().unwrap(), user.as_object().ok_or("must be a JSON object")?, "")?;
     if !FACES.iter().any(|f| c["face"] == f.0) { return Err(format!("\"face\" must be one of: {}", FACES.map(|f| f.0).join(", "))); }
     if !c["sleep_after"].as_f64().is_some_and(|n| (5.0..=86400.0).contains(&n)) { return Err("\"sleep_after\" must be 5 to 86400 seconds".into()); }
@@ -86,6 +92,9 @@ mod tests {
     #[test]
     fn checks_before_use() {
         assert_eq!(check("{}").unwrap(), defaults());
+        let c = check(r##"{"face":"soft_cat","avatar_theme":true,"colors":{"ink":"#ffffff"}}"##).unwrap();
+        assert_eq!((&c["colors"]["accent"], &c["colors"]["ink"]), (&json!("#f6b1c3"), &json!("#ffffff")));
+        assert_eq!(check(r#"{"face":"eyes","avatar_theme":true}"#).unwrap()["colors"], defaults()["colors"]);
         assert_eq!(check(r##"{"face":"colon","colors":{"accent":"#ff0000"}}"##).unwrap()["colors"]["accent"], "#ff0000");
         for bad in ["{", "[]", r#"{"fcae":"eyes"}"#, r#"{"face":"nose"}"#, r#"{"dodge":1}"#, r#"{"colors":{"ink":"red"}}"#, r#"{"colors":{"ink":"é1b1b"}}"#, r#"{"sleep_after":0}"#] {
             assert!(check(bad).is_err(), "{bad}");

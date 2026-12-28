@@ -31,4 +31,9 @@ for f in ('colon','hands','cat','eyes'): sh(S+f' call dot.set_face --name {f}');
 time.sleep(1);p=px(EAR(L),TAIL(L,1),(L[0]+20,L[1]-29),(L[0]+36,L[1]-4));ok('nothing of the cat stays behind',all(map(bg,p)),p)
 # small and out of the way over a fullscreen window
 sh(S+' call dot.set_face --name cat');w=subprocess.Popen(['kitty','--class','full','sleep','30'],stdout=-3,stderr=-3);wait(lambda:'class: full' in hc('clients'),6);disp('hl.dsp.window.fullscreen({ mode = "fullscreen" })');time.sleep(1.6);shot('a8');w.terminate();time.sleep(.5)
+# a card keeps clear of the ears and the tail: just before the card nothing but background
+def gap(f):
+    open(T+'/rcfg/sui/config.json','w').write(json.dumps({'face':f,'sleep_after':300}));time.sleep(.7);disp('hl.dsp.focus({ monitor = "T1" })');sh(S+' call dot.toggle');wait(fan);typ('fire');time.sleep(.9)
+    x,y=(v+30 for v in dot());far=53 if f in('soft_cat','cat','black_cat') else 36;sh(f'grim -o T1 {T}/px.png');v=subprocess.run(['magick',T+'/px.png','-crop',f'2x40+{round(x-far+2 if x>640 else x+far-4)}+{round(y-20)}','+repage','-alpha','off','-depth','8','rgb:-'],capture_output=True).stdout;closed();time.sleep(.4);return max(v)
+g={f:gap(f) for f in('eyes','cat','black_cat','curled_cat','soft_cat','colon','hands')};ok('no avatar touches the card beside it',max(g.values())<30,g)
 print(f'{sum(R)}/{len(R)}')

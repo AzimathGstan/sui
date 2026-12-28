@@ -1,0 +1,43 @@
+# the user's rule: the left hand alone is enough for everything but typing words
+from lib import *
+def mod(ms,*ks): subprocess.run(['wtype']+[x for m in ms for x in('-M',m)]+[x for k in ks for x in('-k',k)]+[x for m in ms for x in('-m',m)]);time.sleep(.15)
+alt=lambda *k:mod(['alt'],*k)
+sha=lambda *k:mod(['alt','shift'],*k)
+def held(n,ms=('alt',)): p=subprocess.Popen(['wtype']+[x for m in ms for x in('-M',m)]+['-s','900']+[x for m in ms for x in('-m',m)]);time.sleep(.45);shot(n);p.wait()
+ws=lambda:[m['active'] for m in get('desktop.monitors') if m['name']=='T1'][0]
+T1=lambda:disp('hl.dsp.focus({ monitor = "T1" })')
+copied=lambda:sh('wl-paste -n | head -c 40 | tr -cd "[:print:]"')
+def opn():
+    if not fan(): T1();sh(S+' call dot.toggle');wait(fan)
+    time.sleep(.5)
+CL='XDG_CACHE_HOME=%s/rcache CLIPHIST_DB_PATH=%s/rcache/clip.db '%(T,T)
+for s in ('the oldest','the middle one','the newest'): subprocess.run(CL+'cliphist store',shell=True,input=s.encode())
+if os.path.exists(T+'/fake.log'): os.unlink(T+'/fake.log')
+L=lambda:open(T+'/fake.log').read() if os.path.exists(T+'/fake.log') else ''
+f=bus(f"exec python3 {T}/fake.py {T}/fake.log '{T}/cover%20art.jpg'");time.sleep(.8)
+T1();vp('m',300,300);sh(S+' call audio.set_volume --level 50');time.sleep(.4)
+def amber():
+    sh(f'magick {T}/y.png -fuzz 6% -fill white -opaque "#fac446" -fuzz 0 -fill black +opaque white {T}/y2.png');return float(sh(f'magick {T}/y2.png -format "%[fx:mean*w*h]" info:'))
+opn();shot('y');a=amber();held('y');b=amber();sh(f'cp {T}/y.png {T}/y_fan.png');ok('holding Alt shows a key on every button',b>a+1200,(a,b));held('y_shift',('alt','shift'));time.sleep(.3);shot('y');c=amber();ok('letting go hides them',abs(c-a)<400,(a,c))
+alt('4');ok('Alt and 4 go to workspace 4',wait(lambda:ws()%10==4),ws());closed();time.sleep(1.6)
+opn();sha('2');ok('with Shift it is 7',wait(lambda:ws()%10==7),ws());closed();time.sleep(1.6)
+opn();sha('v');ok('Alt, Shift and V mute, like a right click',wait(lambda:get('audio.muted') is True) and fan());sha('v');wait(lambda:get('audio.muted') is not True)
+alt('v');time.sleep(.6);typ('ss');ok('Alt and V open the volume, and S turns it down',wait(lambda:lvl()==40),lvl());key('space');ok('Space mutes there',wait(lambda:get('audio.muted') is True));key('space');wait(lambda:get('audio.muted') is not True)
+alt('q');time.sleep(.6);shot('y_back');ok('Alt and Q go back',fan());alt('c');time.sleep(.8);typ('dd');time.sleep(.5);shot('y_cal');mod(['shift'],'d');time.sleep(.5);shot('y_month');key('space');time.sleep(.5);shot('y_today');alt('q');time.sleep(.6)
+alt('a');time.sleep(.8);held('y_media');typ('d');ok('Alt and A open the music, and D jumps on',wait(lambda:'seek' in L()),L());key('space');ok('Space pauses',wait(lambda:'playpause Fake' in L()),L());mod(['shift'],'d');ok('Shift and D skip',wait(lambda:'next Fake' in L()),L());alt('q');time.sleep(.6)
+alt('w');time.sleep(.9);held('y_wifi');typ('ss');time.sleep(.4);shot('y_wifi2');alt('q');time.sleep(.6);alt('b');time.sleep(.8);shot('y_bt');alt('q');time.sleep(.6);ok('Wi-Fi and Bluetooth, there and back',fan())
+alt('x');time.sleep(.7);alt('s');time.sleep(.3);shot('y_clip');key('space');ok('Alt and S choose in the clipboard, Space copies',wait(lambda:copied()=='the middle one') and wait(lambda:not fan()),copied());time.sleep(.5)
+opn();alt('x');time.sleep(.7);alt('1');ok('a number picks a row',wait(lambda:not fan()) and copied() in ('the oldest','the middle one','the newest'),copied());time.sleep(.5)
+n=len(sh(CL+'cliphist list').splitlines());opn();alt('x');time.sleep(.7);alt('s');time.sleep(.2);mod(['shift'],'space');ok('Shift and Space forget one',wait(lambda:len(sh(CL+'cliphist list').splitlines())<n));closed();time.sleep(.5)
+opn();typ('volume 340');time.sleep(.2);alt('q');time.sleep(.2);held('y_chat');alt('space');ok('in the chat Alt and Q delete a letter, and Alt and Space send',wait(lambda:lvl()==34),lvl());closed();time.sleep(.6)
+opn();typ('was');time.sleep(.3);shot('y_was');ok('W, A and S still start typing in the main fan',fan());closed();time.sleep(.5)
+p=dot();opn();mod(['ctrl'],'w');time.sleep(.7);closed();time.sleep(1.2);ok('Ctrl and W move the dot up',dot()[1]<p[1]-100,(p,dot()))
+opn();alt('z');time.sleep(.6);shot('y_power');key('Escape');time.sleep(.2);key('Escape');ok('Escape closes the power menu',wait(lambda:not fan()))
+opn();key('Tab','Tab');time.sleep(.2);shot('y_tab');closed();f.terminate()
+# H, J, K and L are arrows too
+opn();alt('v');time.sleep(.6);v=lvl();typ('j');ok('J turns the volume down, K up',wait(lambda:lvl()==v-5),(v,lvl()));typ('kk');wait(lambda:lvl()==v+5);closed();time.sleep(.5)
+opn();alt('x');time.sleep(.7);n=copied();typ('jk');time.sleep(.2);typ('jj');time.sleep(.3);shot('y_vim');key('space');ok('J and K choose in the clipboard',wait(lambda:not fan()) and copied()!=n,(n,copied()));time.sleep(.5)
+subprocess.run(CL+'cliphist store',shell=True,input=b'https://example.org');subprocess.run(CL+'cliphist store',shell=True,input=b'only ttps here');opn();alt('x');time.sleep(.7);mod(['shift'],'h');typ('ttps');time.sleep(.4);shot('y_https');alt('space');ok('with Shift H is a letter, so https can be found',wait(lambda:copied()=='https://example.org'),copied());time.sleep(.5)
+opn();alt('x');time.sleep(.7);typ('Https');time.sleep(.4);alt('space');ok('a capital H is a letter too',wait(lambda:copied()=='https://example.org') and wait(lambda:not fan()),copied());time.sleep(.5)
+opn();alt('z');time.sleep(.6);typ('jj');time.sleep(.3);shot('y_jj');typ('l');time.sleep(.3);shot('y_l');ok('the power menu stays open',fan());key('Escape');time.sleep(.2);key('Escape');closed()
+print(f'{sum(R)}/{len(R)}')

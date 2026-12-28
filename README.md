@@ -6,18 +6,24 @@
 
 sui (*Simple Unified Interactive*) is a small desktop shell for Hyprland on Linux. There is no bar, no panel and no dock. There is one dot, 52 pixels wide, that shows the time, looks around, and gets out of your way when a window needs its corner. Press a key and everything a bar would hold fans out around it. Start typing and it becomes a launcher you can talk to.
 
-The same dot serves three kinds of users: you, your scripts, and AI agents. All of them use the same 44 actions, and an agent has to ask you before it does anything risky.
+The same dot serves three kinds of users: you, your scripts, and AI agents. All of them use the same 45 actions, and an agent has to ask you before it does anything risky.
+
+> **You are on `nightly`**, where new things land first. Every automatic test passes, but nobody has used it for long. [`main`](https://github.com/AzimathGstan/sui/tree/main) is the calmer choice.
 
 ## A look around
 
 | | |
 |---|---|
 | ![A search box beside the dot offering to set the volume to 65](docs/pictures/chat.png) | ![Round days in a ring around the cat, with today in amber](docs/pictures/calendar.png) |
-| **Just type.** `volume 65`, `12*8`, an app, or a web search. | **The calendar is a ring.** `W` and `S` turn it. |
+| **Just type.** `volume 65`, `12*8`, an app, or a web search. | **The calendar is a ring.** `A` and `D` turn it, `W` and `S` go by a week. |
+| ![A ring of programs around the dot, each with its volume as an arc](docs/pictures/sound.png) | ![Two screens: a soft cat lying on large numbers, and a black cat whose eyes are clock hands](docs/pictures/wall.png) |
+| **Volume, for each program.** `A` and `D` choose, `W` and `S` change it. | **An empty screen gets a clock.** Every face has its own. |
 | ![Wi-Fi networks as blades of a fan](docs/pictures/wifi.png) | ![A track with its cover, buttons and a round seek bar](docs/pictures/media.png) |
 | **Wi-Fi and Bluetooth.** The list turns like a wheel. | **Music.** Drag along the arc to seek. |
 | ![A message beside the dot with its buttons fanned out](docs/pictures/message.png) | ![The dot asks whether an agent may close a window, with Deny highlighted](docs/pictures/ask.png) |
 | **Messages** bring their buttons along. | **Agents ask first.** Enter means *Deny*. |
+| ![A short card, Install software, with a lock that has cat ears, and a box for the password](docs/pictures/password.png) | ![A list at the dot: left screen, right screen, an area, a Firefox window, and a box to tick](docs/pictures/share.png) |
+| **Passwords,** also those of the keyring. The lock has ears if your dot has. | **Sharing your screen.** Escape shares nothing. |
 
 Also in there: workspaces, volume, battery, clipboard history, tray icons, screenshots, dark mode, a power menu and password prompts.
 
@@ -26,6 +32,10 @@ Also in there: workspaces, volume, battery, clipboard history, tray icons, scree
 ![Seven faces: eyes, a light cat, a black cat, a curled-up cat, a soft plum-coloured cat on its side, a big clock and clock hands](docs/pictures/faces.png)
 
 Type `avatar` at the dot, or run `sui call dot.set_face --name soft_cat`. The cats blink, swing their tails, and are happy when you point at them. The last face is a clock without numbers: the big dot is the hour, the small one the minute.
+
+The soft cat also has a place to live, with wallpaper, colours and window edges to match. Type `theme` at the dot to try it. The other faces have none yet.
+
+![The soft plum-coloured cat lying on the time, on a path between hills at dusk](docs/pictures/theme.png)
 
 ### It shows what is going on
 
@@ -40,7 +50,7 @@ The cats pick up a **microphone** when a program listens, put on a **camera** wh
 | Memory | **about 45 MB**, every loaded library counted in full, plus swap |
 | GPU memory | **none.** It draws in software and loads no GPU driver |
 | CPU while idle | 0.2% of one core awake, up to 0.4% with a cat that swings its tail, nothing measurable asleep |
-| Code | about 5,000 lines of Rust, no UI toolkit |
+| Code | about 6,200 lines of Rust, no UI toolkit |
 
 Measured on two monitors with Hyprland 0.56 and 0.57. The 24-hour run is still to come.
 
@@ -49,7 +59,7 @@ Measured on two monitors with Hyprland 0.56 and 0.57. The 24-hour run is still t
 You need Hyprland, Rust, and the libraries `cairo`, `pango`, `wayland`, `libxkbcommon`, `libpulse` and `dbus`.
 
 ```sh
-git clone https://github.com/AzimathGstan/sui.git
+git clone -b nightly https://github.com/AzimathGstan/sui.git
 cd sui
 cargo build --release
 target/release/sui daemon
@@ -67,15 +77,17 @@ Some features use other programs when they are installed: NetworkManager, BlueZ,
 
 ### Keys
 
-Everything works without a mouse.
+Everything works without a mouse, and with the left hand alone. **Hold `Alt`** and every button shows its key.
 
-| Key | Does |
-|---|---|
-| Arrows, `Tab` | Move between things |
-| `Enter`, `Shift` + `Enter` | Click, right click |
-| `Backspace`, `Escape` | Back, close |
-| `Ctrl` + arrows | Move the dot |
-| Any letter | Start typing to it |
+| Key | Left hand | Does |
+|---|---|---|
+| | `Alt` + the letter on it | Click a button, with `Shift` a right click |
+| | `Alt` + `1` to `5` | Go to a workspace (with `Shift` 6 to 10), or pick a row of a list |
+| Arrows, `H` `J` `K` `L`, `Tab` | `W` `A` `S` `D`, `Tab` | Move between things. While you type, letters need `Alt` |
+| `Enter`, `Shift` + `Enter` | `Space`, `Shift` + `Space` | Click, right click. While you type, `Alt` + `Space` |
+| `Backspace`, `Escape` | `Alt` + `Q`, `Escape` | Back, close |
+| `Ctrl` + arrows | `Ctrl` + `W` `A` `S` `D` | Move the dot |
+| Any letter | | Start typing to it |
 
 ## For scripts and agents
 
@@ -97,6 +109,16 @@ Everyday things, like changing the volume or opening a program, just happen. Clo
 
 Know the limits. Agents can read window titles and messages without asking, but never password prompts. And the questions only hold back an agent that uses `sui mcp`: one that may also run any command on your computer can go around them.
 
+## Sharing the screen
+
+sui can ask at the dot what a program may see. Put this in `~/.config/hypr/xdph.conf`, with the full path to sui, and log in again:
+
+```
+screencopy {
+    custom_picker_binary = /path/to/sui
+}
+```
+
 ## Settings
 
 One file, `~/.config/sui/config.json`. It is checked before it is used, and changes apply right away. Everything is optional:
@@ -105,6 +127,7 @@ One file, `~/.config/sui/config.json`. It is checked before it is used, and chan
 {
   "face": "cat",
   "wallpaper": "~/Pictures/dunes.png",
+  "avatar_theme": false,
   "colors": { "accent": "#fac446" }
 }
 ```

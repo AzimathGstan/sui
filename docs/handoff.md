@@ -6,11 +6,29 @@ The user works on two computers through this repo, each time with a new agent. P
 
 Version 0.1 is built and in use: the user runs sui beside `ii` (their Quickshell desktop) and wants to replace `ii` with it. No work is half done.
 
-Built last, asked for by the user on 2026-12-26 and running on their desktop:
+Built last, asked for by the user on 2026-12-28 and running on their first computer (a desktop with two monitors, Hyprland 0.56.2):
 
-1. The cats react: a microphone in the tail and a camera on the head. The headphones for music are our addition.
-2. The battery is the background of the row with the Wi-Fi. While unplugged, the avatar has a small coloured edge. This is the fifth design; `CLAUDE.md` lists the ones they turned down. They have not commented on this one yet.
-3. The dot goes to the right side first, and stays at an edge.
+1. sui draws the wallpaper, and on an empty screen the dot grows into a wall clock, a different one for each avatar. The designs are ours and the user has not commented on them yet.
+2. The volume is a ring of programs like the calendar, and both rings have the chosen one on top. A and D turn them, W and S change the volume. In the calendar W and S go by a week, which is our choice.
+3. sui starts at login there, and `hyprsunset` follows a schedule of its own (`~/.config/hypr/hyprsunset.conf`), with the times the user had in `ii`. Neither has been through a real login yet.
+4. **`ii` was closed on 2026-12-28 at the user's request**, so sui runs alone there for now. It still starts at login (`~/.config/hypr/hyprland/execs.lua`); ask before changing that. While `ii` runs, its wallpaper hides sui's: it is on the layer above.
+5. With room on both sides, the fan opens into the screen and only near the middle of the screen upward. The user asked for this for the wall clock.
+6. Everything can be done with the left hand alone, and holding Alt shows a key on every button. The letters are ours, the user agreed to the idea and set the left-hand rule.
+7. The soft cat has a theme of its own (`sui call theme.set_avatar --on true`, or type `theme` at the dot). Not judged by the user yet.
+8. The tests used to write dark mode into the real settings. `rig.sh` now sets `GSETTINGS_BACKEND=keyfile`, and `scene_test` checks it.
+9. sui answers for the keyring (`key_test`, with a real gnome-keyring in a folder of its own). Not tried with the user's own keyring yet.
+10. The battery row empties from the top whichever way the fan opens, and cards keep clear of the cats.
+11. The bubbles of the chat have tips and the avatar listens while you type. New, not judged by the user yet.
+12. All of this is on the branch `nightly` (tag `nightly-2026-12-28`), not on `main`, because the user has not tried it yet.
+13. Password cards with a lock, the picker for sharing the screen (`share_test`, with the real portal) and the message after a screenshot. The picker needs this in `~/.config/hypr/xdph.conf`, with the full path, and a new start of `xdg-desktop-portal-hyprland`:
+
+    ```
+    screencopy {
+        custom_picker_binary = /path/to/sui
+    }
+    ```
+
+Before that, on 2026-12-26: the cats react (microphone, camera, and the headphones we added), the battery is the background of the Wi-Fi row with a coloured edge on the avatar, and the dot goes to the right side first.
 
 The exact battery percentage is no longer in the fan, only in `sui get system.battery`. The user was offered a small spot for it and has not answered.
 
@@ -22,13 +40,12 @@ Don't do these unasked.
 
 Not asked yet, worth raising when `ii` is really replaced:
 
-2. Should sui start at login?
-3. Should sui's config name the current wallpaper? `ii` draws it today.
-4. Should the last 20 messages of `ii` be loaded once? They are in `~/.cache/quickshell/notifications/notifications.json`.
+2. On the second computer: should sui start at login, draw the wallpaper and take over the night light there too?
+3. Should the last 20 messages of `ii` be loaded once? They are in `~/.cache/quickshell/notifications/notifications.json`.
 
 ## Super opens the dot
 
-The user asked for this on 2026-12-24. It is set on the second computer only, in `~/.config/hypr/custom/keybinds.lua`, which is not part of this repo. For another computer, with the path changed to where the repo is:
+The user asked for this on 2026-12-24. It is set on both computers, in `~/.config/hypr/custom/keybinds.lua`, which is not part of this repo. With the path changed to where the repo is:
 
 ```lua
 for _, key in ipairs({ "SUPER_L", "SUPER_R" }) do
@@ -57,6 +74,14 @@ The unbind removes only the `ii` search. The bindings `ii` uses to show workspac
 - On the real desktop, sui named the program that was using the microphone. **A real camera and really pulling the charger were not tried.**
 - `daemon_test` (2026-12-28): 32 of 32, its first run there.
 
+## Results on the first computer (2026-12-28)
+
+- `cargo test`: 16 of 16. Every suite in `tools/nest` passes, with `clock_test` and `sound_test` new.
+- `leak3`: about 40 MB after all openings, peak 43 MB. With two wall clocks 45 MB.
+- Idle CPU: about 0.1% with small dots, 0.16% with two wall clocks. A swing of a large cat's tail costs about 60 ms, so it swings less often than the small one.
+- The wallpaper used to keep 8 MB for each screen, because Hyprland releases the picture just after the frame event. Fixed, and `wall_test` checks it.
+- On the real desktop sui used about 1.2% of a core before this work, with windows open. **Partly explained, not fixed:** when the dot covers something and no place is clear, it searches again every 3 seconds without end. The user was offered a fix and has not answered.
+
 ## Known faults
 
 - `sui list | head` ends with a Rust panic message ("Broken pipe"), because the reader closes early. Harmless, but ugly in scripts. Not fixed yet.
@@ -81,6 +106,13 @@ The unbind removes only the `ii` search. The bindings `ii` uses to show workspac
 `tools/nest` starts a hidden Hyprland with two pretend monitors, and a test copy of sui (`sui-t`) with its own buses, clipboard history, network, Bluetooth, polkit and player. It needs a running Hyprland with a Lua config (0.56 was used), and `wtype`, `grim`, `imagemagick`, `kitty`, `cc`, PulseAudio tools, and Python with `dbus` and `gi`.
 
 ```
+bash tools/nest/run.sh          # every suite, five at a time, about four minutes
+bash tools/nest/run.sh cal ui   # only these
+```
+
+Each lane works in a copy of the folder with its own hidden desktop and sound output. Results, logs and pictures go to the folder it names at the end, or to `OUT`. By hand:
+
+```
 cd tools/nest
 bash nest_up.sh                 # once
 . ./up.sh; . ./env.sh           # a fresh test copy; before every suite
@@ -90,7 +122,7 @@ bash nest_down.sh               # at the end
 
 | Suite | Needs |
 |---|---|
-| `bat_test` (over a minute), `fan_test`, `cal_test`, `face_test`, `react_test`, `wall_test`, `pick_test`, `agent_test`, `radio_test`, `ui_test`, `win_test`, `nine_test`, `nine2_test`, `drag_test` | `. ./up.sh` |
+| `bat_test` (over a minute), `fan_test`, `cal_test`, `face_test`, `react_test`, `wall_test`, `pick_test`, `agent_test`, `radio_test`, `share_test`, `ui_test`, `win_test`, `nine_test`, `nine2_test`, `drag_test`, `clock_test` (a minute), `sound_test`, `left_test` | `. ./up.sh` |
 | `note_test` | `. ./up.sh note` |
 | `pol_test` (over a minute) | `touch pol.held` before `. ./up.sh`, `rm pol.held` after it |
 | `daemon_test` | `. ./up.sh`, then `DBUS_SYSTEM_BUS_ADDRESS=unix:path=$T/sys.sock dbus-run-session -- python3 daemon_test.py`, so that it never talks to the real system bus |
@@ -99,6 +131,8 @@ bash nest_down.sh               # at the end
 - `SUI_BIN=/path/to/sui` before `. ./up.sh` tests another build than `target/release/sui`.
 - Before opening the dot from a script, put the pointer on the monitor you look at. The dot opens on the monitor in use, and closing a fan can hand the focus to the other one.
 - Changing `test.lua` while the hidden desktop runs makes it reload and mix up its monitors. `ui_test` and `nine_test` may leave the second one at another scale; `nest_down.sh` and `nest_up.sh` start clean.
+- `SUI_SMALL=1`, set by `rig.sh`, keeps the dot small on the empty test screens. `clock_test` turns the wall clock on through the config.
+- PipeWire remembers the volume of a program by its name, also for the pretend ones.
 - `up_left.sh` instead of `up.sh` puts the dot at the left edge.
 - After `. ./env.sh` the shell points at the hidden desktop. Use another shell for the real one.
 - Some suites save screenshots next to themselves. Look at them: the tests do not judge looks.

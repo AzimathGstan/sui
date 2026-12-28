@@ -6,7 +6,7 @@ use dbus_crossroads::{Context, Crossroads};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::{mpsc::Receiver, Arc, Mutex}, time::{Duration, Instant}};
 
-pub enum Cmd { Media(&'static str, Option<String>), Players, Seek(f64, Option<String>), Gate(String, bool), Wifi(bool), Bluetooth(bool), Close(u32), Clear, Act(u32, String), Tray(String), Menu(String), Click(String, i32),
+pub enum Cmd { Media(&'static str, Option<String>), Players, Seek(f64, Option<String>), Gate(String, bool), Key(String, String, Option<bool>), Wifi(bool), Bluetooth(bool), Close(u32), Clear, Act(u32, String), Tray(String), Menu(String), Click(String, i32),
     Networks(bool), Join(String, Option<String>), Leave, Devices(bool), Pair(String, bool) }
 
 const NOTES: &str = "org.freedesktop.Notifications";
@@ -18,9 +18,9 @@ pub const NM: &str = "org.freedesktop.NetworkManager";
 pub const WAIT: Duration = Duration::from_millis(900);
 
 /// `far` marks a message that belongs to another program's list. We only heard it being sent.
-struct Note { id: u32, app: String, icon: String, title: String, body: String, actions: Vec<(String, String)>, urgency: u8, expires: Option<Instant>, far: bool }
+struct Note { id: u32, app: String, icon: String, title: String, body: String, actions: Vec<(String, String)>, urgency: u8, expires: Option<Instant>, picture: bool, far: bool }
 #[derive(Default)]
-struct Shared { notes: Vec<Note>, last: u32, mine: bool, items: Vec<String>, watching: bool, dirty: Vec<(&'static str, Instant)>, out: Vec<Message>, search: Option<Instant>, calls: Vec<Message>, alone: bool }
+struct Shared { notes: Vec<Note>, last: u32, mine: bool, items: Vec<String>, watching: bool, dirty: Vec<(&'static str, Instant)>, out: Vec<Message>, search: Option<Instant>, calls: Vec<Message>, keys: Vec<Message>, left: Vec<String>, alone: bool }
 type State = Arc<Mutex<Shared>>;
 
 impl Shared {
@@ -46,9 +46,10 @@ fn note(id: u32, (app, _, icon, title, body, actions, hints, ms): Sent) -> Note 
     let n = |k: &str| hints.get(k).and_then(|v| v.0.as_i64());
     let s = |k: &str| prop_cast::<String>(&hints, k).cloned().unwrap_or_default();
     let ms = if ms > 0 { Some(ms as u64) } else if n("transient").unwrap_or(0) != 0 { Some(8000) } else { None };
+    let picture = icon.is_empty() && s("desktop-entry").is_empty() && s("image-path").trim_start_matches("file://").starts_with('/');
     let icon = [icon, s("desktop-entry"), s("image-path")].into_iter().find(|i| !i.is_empty()).unwrap_or_default();
     Note { id, app: app.chars().take(60).collect(), icon: icon.trim_start_matches("file://").chars().take(400).collect(), title: plain(&title), body: plain(&body), urgency: n("urgency").unwrap_or(1).clamp(0, 2) as u8,
-        expires: ms.map(|m| Instant::now() + Duration::from_millis(m)), actions: actions.chunks_exact(2).take(6).map(|c| (c[0].clone(), c[1].clone())).collect(), far: false }
+        expires: ms.map(|m| Instant::now() + Duration::from_millis(m)), actions: actions.chunks_exact(2).take(6).map(|c| (c[0].clone(), c[1].clone())).collect(), picture, far: false }
 }
 
 /// While another program shows the messages, this hears them being sent, so the dot can show them as well.
@@ -162,6 +163,8 @@ fn listen(c: &Connection, st: &State) {
         let mut s = s.lock().unwrap();
         if name.starts_with("org.mpris.MediaPlayer2.") { s.mark("media", 120); }
         if name == NOTES { s.mine = new == me; s.mark("owner", 0); }
+        if new.is_empty() && name.starts_with(':') { s.left.push(name.clone()); }
+        if name == crate::keyring::NAME && new.is_empty() { s.mark("keys", 0); }
         if name == WATCHER { s.watching = new == me; s.mark("tray", 300); }
         if new.is_empty() && s.items.iter().any(|i| i.split('/').next() == Some(&name)) {
             let gone: Vec<String> = s.items.iter().filter(|i| i.split('/').next() == Some(&name)).cloned().collect();
@@ -339,7 +342,7 @@ fn command(c: &Connection, sys: Option<&Connection>, st: &State, cmd: Cmd) -> Re
             let now: i64 = p.get(PLAYER, "Position").map_err(e)?;
             p.method_call::<(), _, _, _>(PLAYER, "Seek", ((to * 1e6) as i64 - now,)).map_err(e)?;
         }
-        Cmd::Gate(..) => {}
+        Cmd::Gate(..) | Cmd::Key(..) => {}
         Cmd::Media(m, w) => { let (n, _) = player(c, w).ok_or("nothing is playing")?; c.with_proxy(n, "/org/mpris/MediaPlayer2", WAIT).method_call::<(), _, _, _>(PLAYER, m, ()).map_err(e)?; }
         Cmd::Wifi(on) => { sys.ok_or("no system bus")?.with_proxy(NM, "/org/freedesktop/NetworkManager", WAIT).set(NM, "WirelessEnabled", on).map_err(e)?; }
         Cmd::Bluetooth(on) => {
@@ -388,17 +391,24 @@ pub fn run(link: Link, cmds: Receiver<(u64, Cmd)>, wake: Wake, ui: bool) {
     };
     let sys = connect(BusType::System);
     listen(&c, &st);
+    // Before the others, which would answer that they do not know it.
+    if ui {
+        let (mut r, s) = (MatchRule::new(), st.clone());
+        (r.msg_type, r.path) = (Some(MessageType::MethodCall), Some(crate::keyring::PATH.into()));
+        c.start_receive(r, Box::new(move |m, _| { s.lock().unwrap().keys.push(m); true }));
+    }
     serve(&c, &st);
     if let Some(s) = &sys { listen_system(s, &st); }
     for w in ["owner", "media", "tray", "net", "bt"] { st.lock().unwrap().mark(w, 0); }
     let fds = [wake.fd(), c.channel().watch().fd, sys.as_ref().map_or(-1, |s| s.channel().watch().fd)];
-    let (mut ear, mut agent) = (None, polkit::Agent::default());
+    let (mut ear, mut agent, mut keys) = (None, polkit::Agent::default(), crate::keyring::Keys::default());
     // Without a dot nobody could type the password.
-    if ui { st.lock().unwrap().mark("agent", 0); }
+    if ui { let mut s = st.lock().unwrap(); s.mark("agent", 0); s.mark("keys", 0); }
     loop {
         let now = Instant::now();
         let due: Vec<&str> = { let mut s = st.lock().unwrap(); let d = s.dirty.iter().filter(|d| d.1 <= now).map(|d| d.0).collect(); s.dirty.retain(|d| d.1 > now); d };
         for w in due {
+            if w == "keys" { if ui { keys.register(&c); } continue }
             if w == "owner" { follow(&c, &st, &mut ear); }
             if w == "polkit" || w == "agent" {
                 if w == "polkit" { agent.lost(&link); }
@@ -407,7 +417,7 @@ pub fn run(link: Link, cmds: Receiver<(u64, Cmd)>, wake: Wake, ui: bool) {
                 continue
             }
             let v = match w {
-                "notes" | "owner" => { let s = st.lock().unwrap(); json!({ "mine": s.mine, "mirror": ear.is_some(), "list": s.notes.iter().map(|n| json!({ "id": n.id, "app": n.app, "icon": n.icon, "mirror": n.far, "title": n.title, "body": n.body, "urgency": n.urgency,
+                "notes" | "owner" => { let s = st.lock().unwrap(); json!({ "mine": s.mine, "mirror": ear.is_some(), "list": s.notes.iter().map(|n| json!({ "id": n.id, "app": n.app, "icon": n.icon, "picture": n.picture, "mirror": n.far, "title": n.title, "body": n.body, "urgency": n.urgency,
                     "actions": n.actions.iter().map(|a| json!({ "key": a.0, "label": a.1 })).collect::<Vec<_>>() })).collect::<Vec<_>>() }) }
                 "media" => media(&c),
                 "tray" => tray(&c, &st),
@@ -419,12 +429,17 @@ pub fn run(link: Link, cmds: Receiver<(u64, Cmd)>, wake: Wake, ui: bool) {
         while let Ok((t, cmd)) = cmds.try_recv() {
             match cmd {
                 Cmd::Join(n, p) => slow(&link, t, move || radio::join(&n, p)),
+                Cmd::Key(k, p, tick) => keys.answer(&c, &k, Some(&p), tick),
+                Cmd::Gate(k, ok) if k.starts_with("keyring ") => if !ok { keys.answer(&c, &k, None, None) },
                 Cmd::Gate(k, ok) => if let Some(s) = &sys { agent.done(s, &k, ok) },
                 Cmd::Pair(a, on) => slow(&link, t, move || radio::pair(&a, on)),
                 cmd => link.send(Msg::Done(t, command(&c, sys.as_ref(), &st, cmd))),
             }
         }
         if let Some(e) = &mut ear { e.hear(&st); }
+        let (l, gone) = { let mut s = st.lock().unwrap(); (std::mem::take(&mut s.keys), std::mem::take(&mut s.left)) };
+        for m in l { keys.call(&c, m, &link); }
+        for n in gone { keys.left(&n, &link); }
         if let Some(s) = &sys { let l = std::mem::take(&mut st.lock().unwrap().calls); for m in l { agent.call(s, m, &link); } s.channel().flush(); }
         if st.lock().unwrap().search.is_some_and(|t| t <= Instant::now()) { st.lock().unwrap().search = None; if let Some(s) = &sys { radio::search(s, false); } }
         let out: Vec<Message> = std::mem::take(&mut st.lock().unwrap().out);
@@ -438,7 +453,7 @@ pub fn run(link: Link, cmds: Receiver<(u64, Cmd)>, wake: Wake, ui: bool) {
             let now = Instant::now();
             let old: Vec<u32> = s.notes.iter().filter(|n| n.expires.is_some_and(|e| e <= now)).map(|n| n.id).collect();
             for id in old { s.close(id, 1); }
-            if !s.out.is_empty() || !s.calls.is_empty() { Some(Duration::ZERO) }
+            if !s.out.is_empty() || !s.calls.is_empty() || !s.keys.is_empty() || !s.left.is_empty() { Some(Duration::ZERO) }
             else { s.notes.iter().filter_map(|n| n.expires).chain(s.search).chain(s.dirty.iter().map(|d| d.1)).min().map(|t| t.saturating_duration_since(Instant::now())) }
         };
         let all = [fds[0], fds[1], fds[2], ear.as_ref().map_or(-1, |e| e.c.watch().fd)];

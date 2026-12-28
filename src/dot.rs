@@ -1,5 +1,5 @@
 //! One dot per monitor: where its parts are, where they are going, and how they are drawn.
-use crate::{apps, cat, launcher::{self, Hit}, paint::*, surface::*, ui::{Env, T}, util::{date, days}};
+use crate::{apps, cat, launcher::{self, Hit}, paint::*, surface::*, ui::{Env, T}, util::{date, days}, wall};
 use cairo::{Context, Format, ImageSurface};
 use serde_json::{json, Value};
 use std::{f64::consts::PI, time::Instant};
@@ -21,25 +21,32 @@ impl Spring {
 // The springs of a dot. Eye and text places are relative to its middle.
 pub const X: usize = 0; pub const Y: usize = 1; const R: usize = 2; const AX: usize = 3; const AY: usize = 4; const AW: usize = 5; const AH: usize = 6;
 const BX: usize = 7; const BY: usize = 8; const BW: usize = 9; const BH: usize = 10; const TY: usize = 11; const TS: usize = 12; pub const B: usize = 13;
-const P1: usize = 14; const P2: usize = 15; const P3: usize = 16; const P4: usize = 17; const M: usize = 18; const P5: usize = 19; const D: usize = 20; const W: usize = 21; const TIP: usize = 22; const PROP: usize = 23; const N: usize = 26;
+const P1: usize = 14; const P2: usize = 15; const P3: usize = 16; const P4: usize = 17; const M: usize = 18; const P5: usize = 19; const D: usize = 20; const W: usize = 21; const TIP: usize = 22; pub const G: usize = 23; const PROP: usize = 24; const N: usize = 27;
 /// Distance from the screen edge to the middle of a dot at rest there.
 pub const EDGE: f64 = 36.0;
 /// The surface around a resting dot. Only the middle is ever painted. The rest is there for dragging: Hyprland lets go of a
 /// pressed button once the pointer leaves the surface, so while it is held the whole box takes the pointer.
 pub const BOX: i32 = 400;
-/// The part of it that is painted: where it starts and how large it is. A cat's tail needs more room than the dot.
-const SPOT: [i32; 2] = [BOX / 2 - 52, 104];
+/// Half of the part that is painted while the dot is small. A cat's tail needs more room than the dot.
+const SPOT: i32 = 52;
 const REACH: f64 = 470.0;
 /// The workspace wheel is much smaller than the open fan, and so is its surface.
 const WHEEL: f64 = 150.0;
 const SPAN: f64 = 40.0;
 const DEG: f64 = PI / 180.0;
 const INNER: [(&str, f64); 4] = [("wifi", -40.5), ("bt", -13.5), ("vol", 13.5), ("bell", 40.5)];
+/// The keys of the buttons, together with Alt. The user's rule: the left hand alone is enough for everything but typing. Q goes back.
+const KEYS: [(&str, char); 10] = [(":wifi", 'W'), (":bt", 'B'), (":vol", 'V'), (":bell", 'E'), (":cal", 'C'), (":media", 'A'), (":snip", 'S'), (":clips", 'X'), ("theme.set_dark", 'D'), (":power", 'Z')];
+/// These are left for tray icons.
+const SPARE: [char; 4] = ['F', 'G', 'R', 'T'];
 /// Workspaces sit on this arc, far enough apart that their icons do not touch.
 const WIDE: f64 = 140.0;
-/// The days of the calendar go all the way around the dot at this distance, thirteen of them and one place left open.
+/// The days of the calendar go all the way around the dot at this distance, thirteen of them and one place left open. So do the programs
+/// that play sound, as many as there are. The chosen one is always on top.
 const RING: f64 = 108.0;
 const TURN: f64 = 360.0 / 14.0;
+/// Half of the room between the hour and the minute of the big clock, compared with the size of its text.
+const GAP: f64 = 0.24;
 fn outer(i: f64) -> f64 { (i - 4.5) * 10.4 }
 
 pub struct Piece { pub id: String, pub look: Look, pub sprite: Option<Sprite>, key: (Option<usize>, u32, u32), pub live: bool, side: f64, pub s: [Spring; 4], wait: f64, new: bool }
@@ -48,6 +55,10 @@ pub struct Piece { pub id: String, pub look: Look, pub sprite: Option<Sprite>, k
 /// `Peek` is a message that came by itself. `Cal` is the calendar, `Clip` a fan of copied things, `Media` the player. `Unlock` is a program that needs a password.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode { Fan, Chat, Vol, Net, Blue, Msg, One, Pass, Quiet, Ask, List, Peek, Cal, Clip, Media, Unlock }
+impl Mode {
+    /// W, A, S and D are the arrows here. Any other letter still starts the chat. In the clipboard fan typing searches, so there it takes Alt.
+    pub fn steers(self) -> bool { matches!(self, Net | Blue | Msg | Media | One | Ask | Cal | Vol) }
+}
 use Mode::*;
 #[derive(Clone, PartialEq, Debug)]
 pub enum Hover { None, Dot, Ring(usize), Space(usize), Day(i64), Dial, Piece(String, usize) }
@@ -56,12 +67,17 @@ pub struct Mon {
     pub id: u32, pub out: WlOutput, pub name: String, pub w: f64, pub h: f64, pub scale: f64,
     pub dot: Option<Surf>, pub fan: Option<Surf>, pub catch: Option<Surf>, pub wall: Option<Surf>, pub org: (f64, f64),
     pub s: [Spring; N], om: f64, pub open: bool, pub mode: Mode, pub flash: String, pub sig: String, pub look: (f64, f64), pub wide: f64,
-    pub roll: bool, pub turn: f64, pub peek: bool, pub at: (f64, f64), pub home: (f64, f64), mid: f64, dir: f64, g: f64,
+    pub roll: bool, pub turn: f64, pub peek: bool, pub at: (f64, f64), pub home: (f64, f64), /// On an empty screen the dot is large and has a place of its own: whether it is there, whether it is large, and where the person put it.
+    pub perch: bool, pub sit: bool, pub seat: Option<(f64, f64)>, mid: f64, dir: f64, g: f64,
     pub q: String, pub cur: usize, pub pre: String, pub sel: usize, pub hits: Vec<Hit>, pub talk: Vec<(u64, String, String)>, pub list: Vec<(String, String, Act)>, pub prompt: String, /// The blade in the middle of a list fan: its place, its name, whether it is highlighted, and steps still to turn.
     pub mid_at: usize, pub mid_id: String, pub lit: bool, pub step_by: i64, pub who: String, pub one: u64, /// The day that is chosen in the calendar, counted from 1970.
-    pub day: i64, /// Which side of the dot faces into the screen, and whether the dot stepped inward to make room for the calendar.
-    inward: f64, pub away: bool, /// `hover` was set with the keyboard, and gets a frame.
-    pub keyed: bool, /// Where in the track the knob is being dragged, from 0 to 1.
+    pub day: i64, /// How many sounds the ring has, or 0 for the calendar. For sounds, `day` counts steps around it.
+    pub tones: usize, /// The dot stepped inward to make room for the ring.
+    pub away: bool, /// `hover` was set with the keyboard, and gets a frame.
+    pub keyed: bool, /// Alt is held, and maybe Shift: every button shows its key.
+    pub hint: Option<bool>, /// The box on the card of the keyring, and the first time a new password was typed.
+    pub tick: bool, pub first: Option<String>, /// What was wrong with that.
+    pub oops: &'static str, /// Where in the track the knob is being dragged, from 0 to 1.
     pub seek: Option<f64>,
     /// The resting cat without its eyes, and what it was drawn for: side of the tail, avatar, theme, then scale, place and battery, and what it holds.
     coat: std::cell::RefCell<Option<((i32, cat::Kind, u32, [u64; 4], [f64; 3]), ImageSurface)>>,
@@ -72,12 +88,14 @@ pub struct Mon {
 impl Mon {
     pub fn new(id: u32, out: WlOutput) -> Self {
         Mon { id, out, name: String::new(), w: 0.0, h: 0.0, scale: 1.0, dot: None, fan: None, catch: None, wall: None, org: (0.0, 0.0), s: [Spring::default(); N], om: 18.0, open: false, mode: Fan, flash: String::new(), sig: String::new(),
-            look: (0.0, 0.0), wide: 0.0, roll: false, turn: 0.0, peek: false, at: (1.0, 1.0), home: (1.0, 1.0), mid: -0.75 * PI, dir: 1.0, g: 1.0, q: String::new(), cur: 0, pre: String::new(), sel: 0, hits: vec![], talk: vec![], list: vec![], prompt: String::new(), mid_at: 0, mid_id: String::new(), lit: false, step_by: 0, who: String::new(), one: 0, day: 0, inward: -1.0, away: false, keyed: false, seek: None,
+            look: (0.0, 0.0), wide: 0.0, roll: false, turn: 0.0, peek: false, at: (1.0, 1.0), home: (1.0, 1.0), perch: false, sit: false, seat: None, hint: None, tick: false, first: None, oops: "", mid: -0.75 * PI, dir: 1.0, g: 1.0, q: String::new(), cur: 0, pre: String::new(), sel: 0, hits: vec![], talk: vec![], list: vec![], prompt: String::new(), mid_at: 0, mid_id: String::new(), lit: false, step_by: 0, who: String::new(), one: 0, day: 0, tones: 0, away: false, keyed: false, seek: None,
             coat: Default::default(), pieces: vec![], desk: Value::Null, full: false, hover: Hover::None, over: false, drag: false, held: false, dial: false, dirty: false, waiting: false, run: false, last: Instant::now(), posted: (i32::MIN, 0), drawn: (vec![], String::new(), 0), scan: None, moved: None, frames: 0, cost: 0.0 }
     }
     pub fn centre(&self, p: (f64, f64)) -> (f64, f64) { let m = if self.full && !self.open { 17.0 } else { EDGE }; (m + p.0 * (self.w - 2.0 * m), m + p.1 * (self.h - 2.0 * m)) }
     /// Where a click lands on the dot. The soft cat is wider than the others.
-    fn spot_box(&self, e: &Env) -> [i32; 4] { let r = self.s[R].t as i32 + 1; let w = if r > 20 && e.face() == "soft_cat" { r + 14 } else { r }; [BOX / 2 - w, BOX / 2 - r, 2 * w, 2 * r] }
+    fn spot_box(&self, e: &Env) -> [i32; 4] {
+        if self.s[G].t > 0.0 { let (z, (w, h)) = (wall::size(e.face(), self.w, self.h), wall::half(e.face())); let (w, h) = ((w * z) as i32, (h * z) as i32); return [BOX / 2 - w, BOX / 2 - h, 2 * w, 2 * h]; }
+        let r = self.s[R].t as i32 + 1; let w = if r > 20 && e.face() == "soft_cat" { r + 14 } else { r }; [BOX / 2 - w, BOX / 2 - r, 2 * w, 2 * r] }
     /// While the button is down, the pointer may run ahead of the dot without losing it.
     pub fn reach(&mut self, e: &Env, held: bool) { self.held = held; let b = if held { [0, 0, BOX, BOX] } else { self.spot_box(e) }; if let Some(d) = &self.dot { d.region(&e.g, &[b]); d.wl.commit(); } }
     pub fn fold(&mut self, e: &Env) { self.s[P4] = Spring::default(); self.pieces.clear(); self.drawn.0.clear(); self.draw_small(e, false); }
@@ -90,11 +108,24 @@ impl Mon {
         self.drawn.0.clear();
         self.draw_small(e, false);
     }
+    /// Where the large dot goes: where the person put it, or as near to the small one's home as it fits.
+    pub fn seat_at(&self, e: &Env) -> (f64, f64) {
+        // In its own scene it has a place of its own.
+        if let Some((x, y, _)) = e.scene().then(|| crate::scene::place(e.face(), self.w, self.h)).flatten() { return ((x - EDGE) / (self.w - 2.0 * EDGE), (y - EDGE) / (self.h - 2.0 * EDGE)); }
+        let (z, (w, h), more) = (wall::size(e.face(), self.w, self.h), wall::half(e.face()), if self.seat.is_some() { 8.0 } else { 56.0 });
+        let f = |v: f64, len: f64, half: f64| { let q = (half * z + more).min(len / 2.0); ((EDGE + v * (len - 2.0 * EDGE)).clamp(q, len - q) - EDGE) / (len - 2.0 * EDGE) };
+        let p = self.seat.unwrap_or(self.home);
+        (f(p.0, self.w, w), f(p.1, self.h, h))
+    }
+    /// How large it is right now, compared with the small one.
+    fn zoom(&self, e: &Env) -> f64 { 1.0 + (wall::size(e.face(), self.w, self.h) - 1.0) * self.s[G].c.max(0.0) }
+    /// Half of what has to be painted for that.
+    fn patch(&self, e: &Env) -> i32 { ((SPOT as f64 * self.zoom(e)).ceil() as i32).min(BOX / 2) }
     /// Follows the pointer while it is dragged. Where it is dropped becomes its home.
     pub fn carry(&mut self, e: &Env, x: f64, y: f64) {
         let f = |a: f64, w: f64| ((a - EDGE) / (w - 2.0 * EDGE)).clamp(0.0, 1.0);
         self.at = (f(x, self.w), f(y, self.h));
-        self.home = self.at;
+        if self.perch { if !e.scene() { self.seat = Some(self.at) } } else { self.home = self.at }
         self.aim(e, 60.0);
         for k in [X, Y] { self.s[k].c = self.s[k].t; self.s[k].v = 0.0; }
     }
@@ -106,11 +137,13 @@ impl Mon {
         // The nearest edge pulls from far, and the other one only right in the corner.
         (pull(x, w, if dx <= dy { 170.0 } else { 24.0 }), pull(y, h, if dy < dx { 170.0 } else { 24.0 }))
     }
-    pub fn card(&self) -> bool { !matches!(self.mode, Fan | Vol | Peek | Media) && !self.sub() }
+    pub fn card(&self) -> bool { !matches!(self.mode, Fan | Peek | Media) && !self.sub() }
     /// A fan with a list on its blades.
     pub fn sub(&self) -> bool { matches!(self.mode, Net | Blue | Msg | Clip) }
-    /// The arc with a knob: the volume, or the place in a track.
-    pub fn has_dial(&self, e: &Env) -> bool { self.open && match self.mode { Vol => true, Media => e.tune(&self.who).is_some_and(|p| e.played(p).1 > 0.0), _ => false } }
+    /// The things of the chosen kind go around the dot in a ring.
+    pub fn round(&self) -> bool { self.open && matches!(self.mode, Cal | Vol) }
+    /// The arc with a knob: the place in a track.
+    pub fn has_dial(&self, e: &Env) -> bool { self.open && self.mode == Media && e.tune(&self.who).is_some_and(|p| e.played(p).1 > 0.0) }
     pub fn active(&self) -> i64 { self.desk["active"].as_i64().unwrap_or(1).max(1) }
     /// The eyes change colour when an agent waits for an answer, and when the battery is nearly empty.
     fn red(&self, e: &Env) -> bool { self.sig == "ask" || e.low() }
@@ -123,14 +156,17 @@ impl Mon {
     pub fn aim(&mut self, e: &Env, om: f64) {
         if om > 0.0 { self.om = om; }
         let small = self.full && !self.open;
+        let large = self.sit && !self.open && !self.peek && !self.roll && !self.full;
+        if large && !self.drag { self.at = self.seat_at(e); }
+        self.s[G].t = large as i32 as f64;
         let (mut cx, mut cy) = self.centre(self.at);
         let (w, h) = (self.w, self.h);
-        let cal = self.open && self.mode == Cal;
+        let cal = self.round();
         if cal {
-            // The ring needs room on every side, so a dot at the edge steps inward for as long as it is out.
+            // The ring needs room on every side, and more above it for the card, so a dot at the edge steps inward for as long as it is out.
             let (q, day) = (RING + 30.0, self.day as f64);
-            (cx, cy) = (cx.max(q).min(w - q), cy.max(q).min(h - q));
-            (self.away, self.inward) = (true, if cx > w / 2.0 { -1.0 } else { 1.0 });
+            (cx, cy) = (cx.max(q).min(w - q), cy.max(q + if self.mode == Cal { 118.0 } else { 55.0 }).min(h - q));
+            self.away = true;
             // A long way is cut short: the ring spins, but never through a whole year.
             self.s[D] = if self.s[P5].c == 0.0 { Spring { c: day, v: 0.0, t: day } } else { Spring { c: self.s[D].c.clamp(day - 10.0, day + 10.0), v: self.s[D].v, t: day } };
         }
@@ -164,7 +200,8 @@ impl Mon {
         // The fan faces whichever way has room: a quarter from a corner, a half from an edge.
         let n = if self.roll { 136.0 } else { 168.0 };
         let (l, r, u, d) = (cx > n, w - cx > n, cy > n, h - cy > n);
-        let hx = if l && r { 0.0 } else if l || cx > w / 2.0 { -1.0 } else { 1.0 };
+        // With room on both sides it still opens into the screen, unless it is near the middle.
+        let hx = if l && r && (cx / w - 0.5).abs() < 0.15 { 0.0 } else if l && (cx > w / 2.0 || !r) { -1.0 } else { 1.0 };
         let vy: f64 = if u && d && hx != 0.0 { 0.0 } else if u || cy > h / 2.0 { -1.0 } else { 1.0 };
         if self.roll || shown { self.mid = vy.atan2(hx); self.g = 1.0; self.dir = flip(self.mid); }
         if shown {
@@ -172,28 +209,27 @@ impl Mon {
             let side = if hx != 0.0 { hx } else if cx > w - cx { -1.0 } else { 1.0 };
             let up = if cy > h / 2.0 { -1.0 } else { 1.0 };
             for (n, i) in live.iter().enumerate() {
-                // The corner nearest the dot is the sharp one, but only on the first bubble that is not yours.
+                // Every bubble of yours has a tip, but only the newest answer does.
                 let p = &mut self.pieces[*i];
-                let tail = if n > 1 || cal { 9 } else { match (up < 0.0, side < 0.0) { (true, true) => 2, (true, false) => 3, (false, true) => 1, _ => 0 } };
+                let tail = if cal || n > 1 && p.look.shape != Shape::Mine { 9 } else { match (up < 0.0, side < 0.0) { (true, true) => 2, (true, false) => 3, (false, true) => 1, _ => 0 } };
                 if p.look.tail != tail { p.look.tail = tail; p.sprite = None; }
                 self.sprite(*i, e);
             }
             let size = |p: &Piece| p.sprite.as_ref().map_or((0.0, 0.0), |s| (s.w, s.h));
             if cal {
-                // The chosen day's card stands beside it, on the side with room, under the name of the month.
-                let x = (cx + self.inward * (RING + 37.0)).round();
+                // What is chosen has its card above it: the name of the month and the day, or the program and its volume.
                 let all = live.iter().map(|i| size(&self.pieces[*i]).1 + 7.0).sum::<f64>() - 7.0;
-                let mut y = (cy - all / 2.0).min(h - 10.0 - all).max(10.0).round();
+                let mut y = (cy - RING - 35.0 - all).max(10.0).round();
                 for i in &live {
                     let p = &mut self.pieces[*i];
-                    let ph = size(p).1;
-                    p.side = self.inward;
-                    for (k, v) in [x, y + ph / 2.0, 0.0, 1.0].into_iter().enumerate() { p.s[k].t = v; }
+                    let (pw, ph) = size(p);
+                    p.side = 1.0;
+                    for (k, v) in [(cx - pw / 2.0).round(), y + ph / 2.0, 0.0, 1.0].into_iter().enumerate() { p.s[k].t = v; }
                     y += ph + 7.0;
                 }
             } else if card {
                 // A column beside the dot: what you type sits level with it, and the answers stack away from it.
-                let cw = self.width();
+                let (cw, off) = (self.width(e), self.beside(e));
                 let mut y = cy;
                 for (n, i) in live.iter().enumerate() {
                     let p = &mut self.pieces[*i];
@@ -203,13 +239,14 @@ impl Mon {
                     let over = if n == 0 && ph > 44.0 { up * (ph / 2.0 - 22.0) } else { 0.0 };
                     let shift = if p.look.shape == Shape::Mine { side * (cw - pw) } else { 0.0 };
                     // Whole pixels keep the text sharp when it comes to rest.
-                    let x = (cx + side * 36.0 + shift).round();
+                    let x = (cx + side * off + shift).round();
                     let top = (y + over - ph / 2.0).round();
                     for (k, v) in [x, top + ph / 2.0, 0.0, 1.0].into_iter().enumerate() { p.s[k].t = v; }
                     y += over * 2.0 + up * (ph / 2.0 + 7.0);
                 }
             } else if self.mode == Peek {
                 // The message lies level so it can be read at a glance. Its buttons fan out beside it.
+                let off = self.beside(e);
                 let (base, turn) = if side < 0.0 { (PI, -up) } else { (0.0, up) };
                 let high = live.first().map_or(44.0, |i| size(&self.pieces[*i]).1);
                 // A tall message near an edge moves inward a little, and the buttons make room.
@@ -220,7 +257,7 @@ impl Mon {
                     let p = &mut self.pieces[*i];
                     p.side = side;
                     let a = if n == 0 { 0.0 } else { first + (n - 1) as f64 * step };
-                    let r = if n == 0 { 38.0 } else { 98.0 };
+                    let r = if n == 0 { off + 2.0 } else { 98.0 };
                     let a = base + turn * a;
                     let ro = (a / DEG - if side < 0.0 { 180.0 } else { 0.0 } + 540.0).rem_euclid(360.0) - 180.0;
                     let h = size(p).1;
@@ -266,38 +303,47 @@ impl Mon {
         self.touch(e);
     }
     /// Width of the chat column.
-    fn width(&self) -> f64 { let cx = self.centre(self.at).0; ((cx - 10.0).max(self.w - cx - 10.0) - 34.0).min(if matches!(self.mode, One | Ask | Unlock) { 320.0 } else { 300.0 }) }
+    /// How far from the middle of the dot a card starts. The soft cat is long, and the tails of two others reach out toward the card.
+    fn beside(&self, e: &Env) -> f64 { if matches!(e.face(), "soft_cat" | "cat" | "black_cat") { 53.0 } else { 36.0 } }
+    fn width(&self, e: &Env) -> f64 { let cx = self.centre(self.at).0; ((cx - 10.0).max(self.w - cx - 10.0) + 2.0 - self.beside(e)).min(if matches!(self.mode, One | Ask | Unlock) { 320.0 } else { 300.0 }) }
 
     /// Decides which pieces are out. Ones that stay glide to their new place, the rest fold back into the dot.
     pub fn area(&mut self, e: &Env) {
         let mut l: Vec<(String, Look)> = vec![];
         let q = self.q.trim().to_string();
         if self.open && matches!(self.mode, Fan | Chat) { self.mode = if self.q.is_empty() && self.talk.is_empty() && self.pre.is_empty() { Fan } else { Chat }; }
-        let cw = self.width();
+        let cw = self.width(e);
         let say = |items: Vec<Item>, wide: bool| Look { shape: Shape::Say, items, width: wide.then_some(cw), max: cw, tail: 0, lit: false };
         let mine = |items: Vec<Item>, wide: bool| Look { shape: Shape::Mine, items, width: wide.then_some(cw), max: cw, tail: 0, lit: false };
         self.hits.clear();
         if self.open || self.peek { match self.mode {
             Fan => l = self.blades(e),
-            Vol => {}
+            Vol => l = self.mixer(e),
             Quiet => l.push(("none".into(), say(vec![Item::new(Kind::Text, "", if e.st["notifications"]["mine"] == true || e.st["notifications"]["mirror"] == true { "No messages. All quiet." } else { "Another program shows your messages at the moment." })], false))),
             Net => l = self.networks(e),
             Blue => l = self.devices(e),
             Msg => l = self.messages(e),
-            Cal => l = self.days(),
+            Cal => { if self.tones > 0 { (self.tones, self.s[P5].c) = (0, 0.0); } l = self.days() }
             Clip => l = self.copied(e),
             Media => l = self.player(e),
             Unlock => {
                 let u = &e.st["unlock"];
                 let (s, busy) = (|k: &str| u[k].as_str().unwrap_or("").to_string(), u["busy"] == true);
-                let hint = if busy { "Checking\u{2026}".into() } else if u["other"] == true { format!("Password of {}", s("user")) } else { "Password".into() };
-                l.push(("typing".into(), mine(vec![self.typing(&hint)], true)));
-                let mut v = vec![Item::new(Kind::Text, "", if s("program").is_empty() { s("text") } else { format!("{}\nAsked by {}.", s("text"), s("program")) }).note("A program needs a password")];
+                let hint = if busy { "Checking\u{2026}".into() } else if u["other"] == true { format!("Password of {}", s("user")) } else if u["extra"]["fresh"] == true { if self.first.is_some() { "The same again" } else { "New password" }.into() } else { "Password".into() };
+                let x = &u["extra"];
+                if x["confirm"] != true { l.push(("typing".into(), mine(vec![self.typing(&hint)], true))); }
+                // The lock says that a password is wanted, so the words only say what for.
+                let (what, more) = brief(x["title"].as_str().unwrap_or(""), &s("text"));
+                let by = if s("program").is_empty() { String::new() } else { format!("Asked by {}", s("program")) };
+                let mut v = vec![lock(e, [more, by].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"), what, !s("note").is_empty() || !self.oops.is_empty())];
+                if !self.oops.is_empty() { v.push(Item { warn: true, ..Item::new(Kind::Text, "", self.oops) }); }
                 if !s("note").is_empty() { v.push(Item { warn: true, ..Item::new(Kind::Text, "", s("note")) }); }
+                if let Some(t) = x["choice"]["text"].as_str() { v.push(Item::new(Kind::Row, if self.tick { "@ticked" } else { "@box" }, t).act(":tick", Value::Null)); }
+                if x["confirm"] == true && !busy { for (kind, k, yes) in [(Kind::Gold, "no", false), (Kind::Button, "yes", true)] { v.push(Item::new(kind, "", x[k].as_str().unwrap_or("")).act(":sure", json!(yes))); } }
                 l.push(("reply".into(), say(v, true)));
             }
             Peek => if let Some(n) = notes(e).last() {
-                l.push(note(n, e, 2, (self.width() - 60.0).min(300.0)));
+                l.push(note(n, e, 2, (self.width(e) - 60.0).min(300.0)));
                 let mut acts = answers(n);
                 // Three buttons fit. Dismiss always stays, and the message itself leads to the rest.
                 let last = acts.pop();
@@ -312,7 +358,7 @@ impl Mon {
             },
             Pass => {
                 l.push(("typing".into(), mine(vec![self.typing("Password")], true)));
-                l.push(("reply".into(), say(vec![Item::new(Kind::Text, "", self.prompt.clone()).note(self.who.clone())], true)));
+                l.push(("reply".into(), say(vec![lock(e, self.prompt.clone(), self.who.clone(), false)], true)));
             }
             Ask => if let Some(a) = e.asks().iter().find(|a| a["approval"] == true) {
                 l.push((format!("a{}", a["id"]), say(vec![Item::new(Kind::Text, "", a["text"].as_str().unwrap_or("")), Item::new(Kind::Gold, "", "Deny").act(":answer", json!({ "id": a["id"], "choice": -1 })), Item::new(Kind::Button, "", "Allow once").act(":answer", json!({ "id": a["id"], "choice": 1 }))], true)));
@@ -325,7 +371,7 @@ impl Mon {
                 let from = self.sel.saturating_sub(3).min(found.len().saturating_sub(7));
                 let mut v = vec![];
                 if !self.prompt.is_empty() { v.push(Item::new(Kind::Text, "", self.prompt.clone())); }
-                for (n, i) in found.iter().enumerate().skip(from).take(7) { let (ic, t, a) = &self.list[*i]; v.push(Item::new(if n == self.sel { Kind::Sel } else { Kind::Row }, ic, t.clone()).act(&a.0, a.1.clone())); }
+                for (n, i) in found.iter().enumerate().skip(from).take(7) { let (ic, t, a) = &self.list[*i]; let ic = if a.0 != ":tick" { ic } else if self.tick { "@ticked" } else { "@box" }; v.push(Item::new(if n == self.sel { Kind::Sel } else { Kind::Row }, ic, t.clone()).act(&a.0, a.1.clone())); }
                 if found.is_empty() { v.push(Item::new(Kind::Text, "", "Nothing matches.")); }
                 l.push(("reply".into(), say(v, true)));
             }
@@ -398,6 +444,23 @@ impl Mon {
         vec![("month".into(), pill(vec![Item { kind: Kind::Month, ..turn("@left", -1) }, Item::new(Kind::Text, "", format!("{} {year}", MONTHS[month as usize - 1])), turn("@right", 1)], CARD)),
             ("day".into(), Look { shape: Shape::Say, width: Some(CARD), ..pill(vec![Item::new(Kind::Text, "", far).note(format!("{} {d}", DAYS[self.day.rem_euclid(7) as usize]))], CARD) })]
     }
+    /// The volume of everything, or of one program.
+    fn mixer(&mut self, e: &Env) -> Vec<(String, Look)> {
+        let l = e.sounds();
+        let at = l.iter().position(|s| s.id == self.who).unwrap_or(0);
+        self.who = l[at].id.clone();
+        if self.tones == 0 { self.s[P5].c = 0.0; }
+        // A program came or went: the chosen one stays on top, and the ring does not spin for it.
+        if self.tones != l.len() || self.day.rem_euclid(l.len() as i64) != at as i64 { (self.tones, self.day) = (l.len(), at as i64); self.s[D] = Spring { c: at as f64, v: 0.0, t: at as f64 }; }
+        let s = &l[at];
+        let name = if s.name.chars().count() > 15 { s.name.chars().take(14).chain(['\u{2026}']).collect() } else { s.name.clone() };
+        let turn = |g: &str, by: i64| Item::new(Kind::Key, g, "").act(":louder", json!(by));
+        vec![("sound".into(), pill(vec![Item { kind: Kind::Month, ..turn("@minus", -5) }, Item { at: s.level.max(0) as usize, warn: s.muted, ..Item::new(Kind::Text, "", if s.muted { format!("{name}  muted") } else { format!("{name}  {}%", s.level) }).act(":bar", Value::Null) }, turn("@plus", 5)], CARD))]
+    }
+    /// Turns the ring of sounds.
+    pub fn turn_to(&mut self, e: &Env, day: i64) { let l = e.sounds(); self.day = day; self.who = l[day.rem_euclid(l.len() as i64) as usize].id.clone(); }
+    /// The step around the ring that ends at one of its sounds, the short way.
+    pub fn nearest(&self, i: i64) -> i64 { let n = self.tones.max(1) as i64; self.day + (i - self.day + n / 2).rem_euclid(n) - n / 2 }
     /// The same day of another month, or its last day if it is shorter.
     pub fn month(&mut self, by: i64) {
         let (y, m, d) = date(self.day);
@@ -493,8 +556,7 @@ impl Mon {
         let s = &e.load;
         let meters = [("CPU", "cpu"), ("RAM", "memory"), ("Swap", "swap")].map(|(n, k)| Item::new(Kind::Meter, "", format!("{}%", s[k])).note(n)).to_vec();
         l.push(("meters".into(), pill(meters)));
-        let t = crate::ui::clock();
-        l.push(("date".into(), pill(vec![Item::new(Kind::Text, "@cal", format!("{}, {:02}/{:02}", ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][t.tm_wday as usize % 7], t.tm_mday, t.tm_mon + 1)).act(":cal", Value::Null)])));
+        l.push(("date".into(), pill(vec![Item::new(Kind::Text, "@cal", short_date()).act(":cal", Value::Null)])));
         let dark = e.st["theme"]["dark"] == true;
         l.push(("tools".into(), pill(vec![Item::new(Kind::Key, "@snip", "").act(":snip", Value::Null), Item::new(Kind::Key, "@clip", "").act(":clips", Value::Null), Item::new(if dark { Kind::KeyOn } else { Kind::Key }, "@moon", "").act("theme.set_dark", json!({ "on": !dark })), Item::new(Kind::Key, "@power", "").act(":power", Value::Null)])));
         let none = vec![];
@@ -517,14 +579,14 @@ impl Mon {
         let mut busy = false;
         // The tip of the tail follows the rest of it, a little late and a little too far.
         self.s[TIP].t = self.s[W].c;
-        for k in 0..N { busy |= self.s[k].step(match k { B => 46.0, M => 13.0, D => 16.0, W => 11.0, TIP => 12.0, PROP.. => 16.0, _ => self.om }, match k { W => 0.45, TIP => 0.6, PROP.. => 1.1, _ => 2.0 }, dt, match k { B | PROP.. => 0.02, W | TIP => 0.04, P1..=D => 0.002, _ => 0.05 }); }
+        for k in 0..N { busy |= self.s[k].step(match k { B => 46.0, M => 13.0, D => 16.0, W => 11.0, TIP => 12.0, G => if self.s[G].t > 0.0 { 9.0 } else { 20.0 }, PROP.. => 16.0, _ => self.om }, match k { G => if self.s[G].t > 0.0 { 1.5 } else { 2.0 }, W => 0.45, TIP => 0.6, PROP.. => 1.1, _ => 2.0 }, dt, match k { B | PROP.. => 0.02, W | TIP => 0.04, G => 0.001, P1..=D => 0.002, _ => 0.05 }); }
         for p in &mut self.pieces {
             if p.wait > 0.0 { p.wait -= dt; busy = true; continue }
             let (om, damp) = if p.live { (27.0, 1.75) } else { (34.0, 2.0) };
             for k in 0..4 { busy |= p.s[k].step(om, damp, dt, if k == 3 { 0.004 } else { 0.06 }); }
         }
         self.pieces.retain(|p| p.live || p.s[3].c > 0.04);
-        if !(self.open && self.mode == Cal) && [X, Y].iter().all(|k| self.s[*k].c == self.s[*k].t) { self.away = false; }
+        if !self.round() && [X, Y].iter().all(|k| self.s[*k].c == self.s[*k].t) { self.away = false; }
         busy
     }
 
@@ -536,7 +598,7 @@ impl Mon {
         let shown = self.open || self.peek || self.roll;
         if shown && self.fan.is_none() {
             let (cx, cy) = (self.s[X].c, self.s[Y].c);
-            let q = if self.open || self.peek { REACH } else { WHEEL };
+            let q = if self.open || self.peek || self.s[G].c > 0.02 { REACH } else { WHEEL };
             let (x0, y0) = ((cx - q).max(0.0).floor(), (cy - q).max(0.0).floor());
             let (x1, y1) = ((cx + q).min(self.w), (cy + q).min(self.h));
             self.org = (x0, y0);
@@ -558,7 +620,7 @@ impl Mon {
                 self.dirty = !ok;
                 self.fan = Some(f);
                 // The fan draws the dot as well. Once that one moves away or swings its tail, the resting one below would show as a second one.
-                if ok && !self.drawn.0.is_empty() && (e.cat() || (self.s[X].c.round() as i32 - BOX / 2, self.s[Y].c.round() as i32 - BOX / 2) != self.posted) {
+                if ok && !self.drawn.0.is_empty() && (e.cat() || self.s[G].c > 0.0 || (self.s[X].c.round() as i32 - BOX / 2, self.s[Y].c.round() as i32 - BOX / 2) != self.posted) {
                     if let Some(d) = &mut self.dot { if d.paint(&e.g, self.scale, false, Some(SPOT), |_| {}) { self.drawn.0.clear(); } }
                 }
                 self.count(begin);
@@ -587,11 +649,11 @@ impl Mon {
         let moved = at != self.posted;
         if moved { d.ls.set_margin(at.1, 0, 0, at.0); self.posted = at; }
         let tail = if e.cat() { [self.s[W].c, self.s[TIP].c, self.tail(), self.s[PROP].c, self.s[PROP + 1].c, self.s[PROP + 2].c] } else { [0.0; 6] }.map(|v| (v * 100.0).round() as i32);
-        let look = (self.s[R..=B].iter().map(|s| (s.c * 20.0).round() as i32).chain(tail).chain([e.drain().unwrap_or(-1) as i32]).collect::<Vec<_>>(), self.label(e), e.theme.age * 2 + self.red(e) as u32);
+        let look = (self.s[R..=B].iter().map(|s| (s.c * 20.0).round() as i32).chain(tail).chain([e.drain().unwrap_or(-1) as i32, (self.s[G].c * 2000.0).round() as i32]).collect::<Vec<_>>(), self.label(e), e.theme.age * 2 + self.red(e) as u32);
         let mut sent = true;
         if look != self.drawn {
             if !self.held { d.region(&e.g, &[self.spot_box(e)]); }
-            sent = d.paint(&e.g, self.scale, frame, Some(SPOT), |cr| self.draw_dot(cr, e, BOX as f64 / 2.0, BOX as f64 / 2.0));
+            sent = d.paint(&e.g, self.scale, frame, Some(self.patch(e)), |cr| self.draw_dot(cr, e, BOX as f64 / 2.0, BOX as f64 / 2.0));
             if sent { self.drawn = look } else { self.dirty = true; d.commit(&e.g, frame); sent = true; }
         } else if moved { d.commit(&e.g, frame); } else { sent = false; }
         self.dot = Some(d);
@@ -625,53 +687,90 @@ impl Mon {
         let (s, t) = (|k: usize| self.s[k].c, &e.theme);
         // While the computer runs on its battery, a coloured edge shows how that is doing.
         let shine = e.drain().filter(|_| s(R) > 20.0).map(|n| charge(t, n as f64));
+        // On an empty screen everything is `g` times as large, and `a` says how much of the wall clock is out.
+        let (g, a, face) = (self.zoom(e), (s(G) * 1.6 - 0.6).clamp(0.0, 1.0), e.face());
         if e.cat() {
             let kind = cat::Kind::of(e.face()).unwrap_or(cat::Kind::Light);
             let _ = cr.save();
             cr.translate(cx, cy);
+            cr.scale(g, g);
+            if a > 0.0 { wall::dial(cr, t, face, a); }
             let side = self.tail();
-            let pose = cat::Pose { r: s(R).max(1.0), side, sway: [s(W), s(TIP)], eyes: [[s(AX), s(AY), s(AW), s(AH)], [s(BX), s(BY), s(BW), s(BH)]], open: s(B).clamp(0.12, 1.1), happy: self.wide > 0.0 && !e.asleep, iris: if self.red(e) { t.alert } else { cat::fur(t, kind).2 }, kind, props: [s(PROP), s(PROP + 1), s(PROP + 2)], shade: shine };
-            let (half, z) = (SPOT[1] as f64 / 2.0, self.scale);
-            if pose.sway == [0.0; 2] && self.s[PROP..].iter().chain(&self.s[X..=R]).all(|s| s.c == s.t) && pose.r == 26.0 {
+            // The two dials of the black cat need larger eyes.
+            let eye = if kind == cat::Kind::Black { 1.0 + 0.55 * s(G) } else { 1.0 };
+            let pose = cat::Pose { r: s(R).max(1.0), side, sway: [s(W), s(TIP)], eyes: [[s(AX), s(AY), s(AW) * eye, s(AH) * eye], [s(BX), s(BY), s(BW) * eye, s(BH) * eye]], open: s(B).clamp(0.12, 1.1), happy: self.wide > 0.0 && !e.asleep, iris: if self.red(e) { t.alert } else { cat::fur(t, kind).2 }, kind, props: [s(PROP), s(PROP + 1), s(PROP + 2)], shade: shine };
+            let (half, z, u) = (SPOT as f64, self.scale, self.scale * g);
+            if pose.sway == [0.0; 2] && self.s[PROP..].iter().chain(&self.s[X..=R]).all(|s| s.c == s.t) && self.s[G].c == self.s[G].t && pose.r == 26.0 {
                 // The picture starts at a whole pixel of the screen, whatever the scale is. Anywhere else it would look soft.
-                let from = [cx, cy].map(|v| ((v - half) * z).floor());
+                let from = [cx, cy].map(|v| (v * z - half * u).floor());
                 let mid = [cx * z - from[0], cy * z - from[1]];
-                let (mut c, key) = (self.coat.borrow_mut(), ((pose.side * 100.0) as i32, kind, t.age, [z, mid[0], mid[1], shine.map_or(-1.0, |_| e.drain().unwrap_or(0) as f64)].map(f64::to_bits), pose.props));
+                let (mut c, key) = (self.coat.borrow_mut(), ((pose.side * 100.0) as i32, kind, t.age, [u, mid[0], mid[1], shine.map_or(-1.0, |_| e.drain().unwrap_or(0) as f64)].map(f64::to_bits), pose.props));
                 if c.as_ref().is_none_or(|c| c.0 != key) {
-                    let n = (2.0 * half * z).ceil() as i32 + 1;
-                    *c = ImageSurface::create(Format::ARgb32, n, n).ok().map(|s| { if let Ok(q) = Context::new(&s) { q.translate(mid[0], mid[1]); q.scale(z, z); cat::coat(&q, t, &pose); } (key, s) });
+                    let n = (2.0 * half * u).ceil() as i32 + 1;
+                    *c = ImageSurface::create(Format::ARgb32, n, n).ok().map(|s| { if let Ok(q) = Context::new(&s) { q.translate(mid[0], mid[1]); q.scale(u, u); cat::coat(&q, t, &pose); } (key, s) });
                 }
-                if let Some((_, s)) = &*c { let _ = cr.save(); cr.scale(1.0 / z, 1.0 / z); if cr.set_source_surface(s, -mid[0], -mid[1]).is_ok() { let _ = cr.paint(); } let _ = cr.restore(); }
+                if let Some((_, s)) = &*c { let _ = cr.save(); cr.scale(1.0 / u, 1.0 / u); if cr.set_source_surface(s, -mid[0], -mid[1]).is_ok() { let _ = cr.paint(); } let _ = cr.restore(); }
             } else { cat::coat(cr, t, &pose); }
             cat::eyes(cr, &pose);
+            if kind == cat::Kind::Black && a > 0.0 && s(B) > 0.6 && !pose.happy && !e.asleep { wall::slits(cr, t, pose.eyes, a); }
             let _ = cr.restore();
             let (k, l) = (s(TS), self.label(e));
+            if g > 1.0 { return self.tell(cr, e, (cx, cy), (kind.text(side), s(TY)), if l.chars().count() > 5 { 13.0 } else { 15.0 } * k, &l, cat::fur(t, kind).1); }
             if k > 0.2 { e.labels.borrow_mut().put(cr, &t.font, &l, (cx + kind.text(side), (cy + s(TY)).round()), ((if l.chars().count() > 5 { 13.0 } else { 15.0 }) * k * 8.0).round() / 8.0, 1.0, self.scale, cat::fur(t, kind).1); }
             return;
         }
         let _ = cr.save();
         cr.translate(cx, cy);
+        cr.scale(g, g);
         shade(cr, shine, self.tail(), |cr| {
             cr.new_path();
             cr.arc(0.0, 0.0, s(R) + 0.5, 0.0, 2.0 * PI);
             ink(cr, t.solid);
             let _ = cr.fill_preserve();
             ink(cr, mix(t.solid, t.line, 0.6));
-            cr.set_line_width(1.0);
+            cr.set_line_width(1.0 / g);
             let _ = cr.stroke();
         });
-        let _ = cr.restore();
+        if a > 0.0 { wall::dial(cr, t, face, a); }
         ink(cr, if self.red(e) { t.alert } else { t.accent });
         let b = s(B).clamp(0.12, 1.2);
-        for (x, y, w, h) in [(AX, AY, AW, AH), (BX, BY, BW, BH)] { let (w, h) = (s(w).max(0.0), (s(h) * b).max(0.0)); round(cr, cx + s(x) - w / 2.0, cy + s(y) - h / 2.0, w, h, [20.0; 4]); let _ = cr.fill(); }
+        for (x, y, w, h) in [(AX, AY, AW, AH), (BX, BY, BW, BH)] { let (w, h) = (s(w).max(0.0), (s(h) * b).max(0.0)); round(cr, s(x) - w / 2.0, s(y) - h / 2.0, w, h, [20.0; 4]); let _ = cr.fill(); }
+        let _ = cr.restore();
         let k = s(TS);
-        if k > 0.2 {
+        if k > 0.2 || g > 1.0 {
             let l = self.label(e);
             let (mut l, mut px) = (l, 15.0 * k);
-            // With the colon face the two dots stand in for the colon, so the text leaves a gap there.
-            if e.face() == "colon" && self.flash.is_empty() && self.sig.is_empty() { l = l.replace(':', "\u{2002}"); } else if l.chars().count() > 5 { px = 11.5 * k; }
-            e.labels.borrow_mut().put(cr, &t.font, &l, (cx, (cy + s(TY)).round()), (px * 8.0).round() / 8.0, 1.0, self.scale, t.ink);
+            // With the colon face the two dots stand in for the colon, so the hour ends before them and the minute starts after them.
+            if e.face() == "colon" && self.flash.is_empty() && self.sig.is_empty() { l = l.replace(':', "|"); } else if l.chars().count() > 5 { px = 11.5 * k; }
+            if g > 1.0 { return self.tell(cr, e, (cx, cy), (0.0, s(TY)), px, &l, t.ink); }
+            let (mut labels, y, px) = (e.labels.borrow_mut(), (cy + s(TY)).round(), (px * 8.0).round() / 8.0);
+            match l.split_once('|') {
+                Some((h, m)) => for (l, side) in [(h, -1.0), (m, 1.0)] { labels.beside(cr, &t.font, l, (cx + side * GAP * px, y), px, 1.0, self.scale, t.ink, side) },
+                None => labels.put(cr, &t.font, &l, (cx, y), px, 1.0, self.scale, t.ink),
+            }
         }
+    }
+    /// The time and the date of the wall clock. They are drawn once at their full size and scaled while it grows, never set in a new size.
+    fn tell(&self, cr: &Context, e: &Env, (cx, cy): (f64, f64), at: (f64, f64), px: f64, l: &str, c: Rgb) {
+        let (t, g, k, face, full) = (&e.theme, self.zoom(e), self.s[G].c.clamp(0.0, 1.2), e.face(), wall::size(e.face(), self.w, self.h));
+        let mut labels = e.labels.borrow_mut();
+        // `size` is the one it has when the dot is large, `now` the one of this moment, both in units of the small dot.
+        let put = |labels: &mut Labels, l: &str, (x, y): (f64, f64), size: f64, now: f64, c: Rgb| { let px = (size * full * 8.0).round() / 8.0; if now > 0.5 { labels.put(cr, &t.font, l, (cx + x * g, cy + y * g), px, now * g / px, self.scale, c); } };
+        let out = wall::time(face);
+        // On the bare wallpaper a dark copy behind it keeps the text readable.
+        let bare = |labels: &mut Labels, l: &str, (x, y): (f64, f64), size: f64, now: f64, c: Rgb| { put(labels, l, (x + 0.5, y + 0.6), size, now, t.solid); put(labels, l, (x, y), size, now, c); };
+        match out {
+            Some((y, big)) => { let big = if l.chars().count() > 5 { big * 0.62 } else { big }; bare(&mut labels, l, (at.0 * (1.0 - k), at.1 + (y - at.1) * k), big, px + (big - px) * k, t.ink) }
+            None if px <= 2.0 => {}
+            None => match l.split_once('|') {
+                Some((h, m)) => for (l, side) in [(h, -1.0), (m, 1.0)] { let big = (px * full * 8.0).round() / 8.0; labels.beside(cr, &t.font, l, (cx + (at.0 + side * GAP * px) * g, cy + at.1 * g), big, px * g / big, self.scale, c, side) },
+                None => put(&mut labels, l, at, px, px, c),
+            },
+        }
+        let (y, size) = wall::date(face);
+        let day = short_date();
+        let now = size * (k * 1.6 - 0.6).clamp(0.0, 1.0);
+        if e.scene() { put(&mut labels, &day, (0.0, y + 1.6), size, now, mix(t.mute, t.ink, 0.4)) } else if out.is_some() { bare(&mut labels, &day, (0.0, y), size, now, t.ink) } else { put(&mut labels, &day, (0.0, y), size, now, mix(c, t.mute, 0.5)) }
     }
     fn arc(&self, cr: &Context, r: f64, d0: f64, d1: f64, p: f64, w: f64, c: Rgb) {
         let f = |d: f64| self.mid + self.dir * d * DEG * p.min(1.0);
@@ -684,9 +783,9 @@ impl Mon {
         let _ = cr.stroke();
     }
     fn spot(&self, deg: f64, r: f64, p: f64) -> (f64, f64) { let a = self.mid + self.dir * deg * DEG * p.min(1.0); (self.s[X].c - self.org.0 + a.cos() * r, self.s[Y].c - self.org.1 + a.sin() * r) }
-    /// Where a day of the calendar is, counted from the chosen one. Later days are further down, like in every list.
+    /// Where a place on the ring is, `off` steps from the top. Later ones follow clockwise.
     fn cell(&self, off: f64, p: f64) -> (f64, f64) {
-        let a = off * TURN * DEG * p.min(1.0) * self.inward + if self.inward < 0.0 { PI } else { 0.0 };
+        let a = off * if self.tones > 0 { 360.0 / self.tones as f64 } else { TURN } * DEG * p.min(1.0) - PI / 2.0;
         (self.s[X].c + a.cos() * RING * p, self.s[Y].c + a.sin() * RING * p)
     }
     fn draw_fan(&self, cr: &Context, e: &Env) {
@@ -743,7 +842,9 @@ impl Mon {
             let (cap, c) = ((22.0f64 / 82.0).asin() / DEG, charge(t, n));
             let (from, all) = (INNER[0].1 - cap, INNER[3].1 - INNER[0].1 + 2.0 * cap);
             let at = |d: f64| self.mid + self.dir * d * DEG * p.min(1.0);
-            let part = |more: f64| { let (a, b) = (at(from), at(from + all * n / 100.0 + more)); cr.new_path(); cr.move_to(cx, cy); cr.arc(cx, cy, 82.0 * g * p + 40.0, a.min(b), a.max(b)); cr.close_path(); cr.clip(); };
+            // It empties from the top, whichever end of the row that is.
+            let high = at(from).sin() < at(from + all).sin() - 0.2;
+            let part = |more: f64| { let fill = all * n / 100.0 + more; let (a, b) = if high { (at(from + all - fill), at(from + all)) } else { (at(from), at(from + fill)) }; cr.new_path(); cr.move_to(cx, cy); cr.arc(cx, cy, 82.0 * g * p + 40.0, a.min(b), a.max(b)); cr.close_path(); cr.clip(); };
             let _ = cr.save();
             part(0.0);
             self.arc(cr, 82.0 * g * p, INNER[0].1, INNER[3].1, p, (44.0 * g - 2.0) * p, c);
@@ -754,11 +855,11 @@ impl Mon {
             row(true);
             let _ = cr.restore();
         }
-        // The volume, or the place in a track.
+        // The place in a track.
         let p = s(P3);
         band(130.0, -SPAN, SPAN, 44.0, p);
         if p > 0.3 {
-            let share = if self.mode == Media { self.seek.unwrap_or(e.tune(&self.who).map_or(0.0, |t| { let (at, len) = e.played(t); if len > 0.0 { at / len } else { 0.0 } })) } else { e.vol as f64 / 100.0 };
+            let share = self.seek.unwrap_or(e.tune(&self.who).map_or(0.0, |t| { let (at, len) = e.played(t); if len > 0.0 { at / len } else { 0.0 } }));
             let (r, at) = (130.0 * g * p, -SPAN + share * 2.0 * SPAN);
             self.arc(cr, r, -SPAN, SPAN, p, 6.0, t.line);
             self.arc(cr, r, -SPAN, at.max(-SPAN + 0.1), p, 6.0, t.ink);
@@ -805,7 +906,28 @@ impl Mon {
         } }
         // The calendar: a ring of days that turns as one. They fade where its two ends meet, on the far side.
         let p = s(P5);
-        if p > 0.01 {
+        if p > 0.01 && self.tones > 0 {
+            // The sounds: a ring of programs, each with its volume around it.
+            let (c, l) = (s(D), e.sounds());
+            let n = self.tones as f64;
+            for (i, v) in l.iter().enumerate().take(self.tones) {
+                let off = (i as f64 - c + n / 2.0).rem_euclid(n) - n / 2.0;
+                let ((x, y), near, k) = (self.cell(off, p), (1.0 - off.abs()).max(0.0), p.min(1.1));
+                let (x, y, r) = (x - self.org.0, y - self.org.1, (20.0 + 3.0 * near) * k);
+                let _ = cr.save();
+                cr.rectangle(x - 28.0, y - 28.0, 56.0, 56.0);
+                cr.clip();
+                fade((p * 1.6 - 0.5).clamp(0.0, 1.0), &mut || {
+                    let round = |from: f64, to: f64, w: f64, c: Rgb| { cr.new_path(); cr.arc(x, y, r, from, to); cr.set_line_width(w); ink(cr, c); let _ = cr.stroke(); };
+                    cr.new_path(); cr.arc(x, y, r, 0.0, 2.0 * PI); ink(cr, if self.hover == Hover::Day(i as i64) { t.hover } else { t.raised }); let _ = cr.fill();
+                    round(0.0, 2.0 * PI, 3.0, t.line);
+                    if !v.muted && v.level > 0 { round(-PI / 2.0, (v.level.min(100) as f64 / 50.0 - 0.5) * PI, 3.0, if near > 0.5 { loud(t, v.level as f64) } else { t.mute }); }
+                    if v.muted { glyph(cr, "mute", x, y, 19.0 * k, t.mute) } else { icon_or(cr, ic, &v.icon, "sound", x, y, 21.0 * k, t.ink) }
+                });
+                let _ = cr.restore();
+            }
+        }
+        if p > 0.01 && self.tones == 0 {
             let (c, now, month, still) = (s(D), today(), date(self.day).1, p == 1.0 && self.s[D].c == self.s[D].t);
             for n in (c - 7.0).ceil() as i64..=(c + 7.0).floor() as i64 {
                 let off = n as f64 - c;
@@ -846,6 +968,11 @@ impl Mon {
             if cr.set_source_surface(&sp.img, 0.0, 0.0).is_ok() { let _ = cr.paint_with_alpha((o * 1.4 - 0.1).clamp(0.0, 1.0)); }
             let _ = cr.restore();
         }
+        for (c, _, _, x, y) in self.hints() {
+            let (x, y) = ((x - self.org.0).round(), (y - self.org.1).round());
+            cr.new_path(); cr.arc(x, y, 9.5, 0.0, 2.0 * PI); ink(cr, t.accent); let _ = cr.fill_preserve(); ink(cr, t.solid); cr.set_line_width(1.5); let _ = cr.stroke();
+            labels.put(cr, &t.font, &c.to_string(), (x, y), 13.0, 1.0, self.scale, t.on_accent);
+        }
         drop(labels);
         self.draw_dot(cr, e, cx, cy);
     }
@@ -859,7 +986,11 @@ impl Mon {
         let near = |d: f64, q: f64, m: f64| { let (px, py) = self.spot(d, q * self.g, 1.0); (px + self.org.0 - x).hypot(py + self.org.1 - y) < m * self.g };
         if self.open && !self.card() { for (i, (n, d)) in INNER.iter().enumerate() { if near(*d, 82.0, 20.0) { return (Hover::Ring(i), Some((format!(":{n}"), Value::Null))); } } }
         if self.open && self.mode == Fan { for i in 0..10 { if near(outer(i as f64), WIDE, 12.6) { return (Hover::Space(i), Some((":space".into(), json!(i)))); } } }
-        if self.open && self.mode == Cal && r < RING + 26.0 {
+        if self.round() && self.tones > 0 && r < RING + 26.0 {
+            let on = (0..self.tones as i64).find(|n| { let (px, py) = self.cell(*n as f64 - self.s[D].c, 1.0); (px - x).hypot(py - y) < 25.0 });
+            return on.map_or((Hover::None, Some((":none".into(), Value::Null))), |n| (Hover::Day(n), Some((":sound".into(), json!(n)))));
+        }
+        if self.round() && r < RING + 26.0 {
             let c = self.s[D].c;
             let on = (c.round() as i64 - 6..=c.round() as i64 + 6).find(|n| { let (px, py) = self.cell(*n as f64 - c, 1.0); (px - x).hypot(py - y) < 22.0 });
             // Between two days nothing happens. A near miss should not close the calendar.
@@ -879,10 +1010,27 @@ impl Mon {
     }
     /// Degrees from the middle of the fan, growing in reading direction.
     fn angle(&self, x: f64, y: f64) -> f64 { let a = (y - self.s[Y].c).atan2(x - self.s[X].c) - self.mid; a.sin().atan2(a.cos()) * self.dir / DEG }
+    /// How far along the bar of the volume a point is, from 0 to 1.
+    pub fn along(&self, x: f64) -> f64 { self.pieces.iter().find(|p| p.live && p.id == "sound").map_or(0.0, |p| ((x - p.s[0].t) / CARD).clamp(0.0, 1.0)) }
     /// Where on the dial a point is, from 0 to 1.
     pub fn share(&self, x: f64, y: f64) -> f64 { ((self.angle(x, y) + SPAN) / (2.0 * SPAN)).clamp(0.0, 1.0) }
-    /// Everything the keyboard can reach, with its place on the monitor.
-    fn stops(&self) -> Vec<(Hover, Act, f64, f64)> {
+    /// The key of every button while Alt is held, all of them on the left half of the keyboard. In a list the rows are numbered.
+    pub fn hints(&self) -> Vec<(char, Hover, Act, f64, f64)> {
+        let Some(shift) = self.hint.filter(|_| self.open && !self.round()) else { return vec![] };
+        let fan = self.mode == Fan;
+        let mut spare = SPARE.iter();
+        self.stops(true).into_iter().filter(|s| fan || matches!(s.0, Hover::Piece(..))).enumerate().filter_map(|(n, (h, a, x, y))| {
+            let c = match h {
+                _ if !fan => char::from_digit(n as u32 + 1, 10).filter(|_| n < 5)?,
+                Hover::Space(i) => char::from_digit(i as u32 % 5 + 1, 10).filter(|_| (i > 4) == shift)?,
+                _ => match KEYS.iter().find(|k| k.0 == a.0) { Some(k) => k.1, None => *spare.next()? },
+            };
+            let (x, y) = match h { Hover::Ring(_) => (x + 14.0, y - 14.0), _ => (x, y) };
+            Some((c, h, a, x, y))
+        }).collect()
+    }
+    /// Everything the keyboard can reach, with its place on the monitor: the middle of it, or with `label` where its key goes, at the end of a text and beside an icon.
+    fn stops(&self, label: bool) -> Vec<(Hover, Act, f64, f64)> {
         let (cx, cy) = (self.s[X].t, self.s[Y].t);
         let on = |deg: f64, r: f64| { let a = self.mid + self.dir * deg * DEG; (cx + a.cos() * r * self.g, cy + a.sin() * r * self.g) };
         let mut l = vec![];
@@ -890,7 +1038,8 @@ impl Mon {
             let Some(s) = &p.sprite else { continue };
             let (a, k) = (p.s[2].t * DEG, (0.35 + 0.65 * p.s[3].t) * if p.look.shape == Shape::Pill { self.g } else { 1.0 });
             for (b, n) in &s.hits { if let Some(act) = p.look.items[*n].act.clone().filter(|a| a.0 != ":none") {
-                let (x, y) = ((b[0] + b[2].min(s.w - b[0]) / 2.0 - if p.side < 0.0 { s.w } else { 0.0 }) * k, (b[1] + b[3] / 2.0 - s.h / 2.0) * k);
+                let (wide, key) = (b[2].min(s.w - b[0]), matches!(p.look.items[*n].kind, Kind::Key | Kind::KeyOn));
+                let (x, y) = ((b[0] + if label && !key { wide - 15.0 } else { wide / 2.0 } - if p.side < 0.0 { s.w } else { 0.0 }) * k, (b[1] + b[3] / 2.0 - s.h / 2.0 - if label && key { 19.0 } else { 0.0 }) * k);
                 l.push((Hover::Piece(p.id.clone(), *n), act, p.s[0].t + x * a.cos() - y * a.sin(), p.s[1].t + x * a.sin() + y * a.cos()));
             } }
         }
@@ -899,10 +1048,10 @@ impl Mon {
         l
     }
     /// What Enter does to the thing chosen with the keyboard.
-    pub fn chosen(&self) -> Option<Act> { if !self.keyed { return None; } self.stops().into_iter().find(|s| s.0 == self.hover).map(|s| s.1) }
+    pub fn chosen(&self) -> Option<Act> { if !self.keyed { return None; } self.stops(false).into_iter().find(|s| s.0 == self.hover).map(|s| s.1) }
     /// Moves the choice to the nearest thing in a direction, or with (0, n) one further in the row.
     pub fn choose(&mut self, dx: f64, dy: f64, step: i64) {
-        let l = self.stops();
+        let l = self.stops(false);
         if l.is_empty() { return; }
         let now = l.iter().position(|s| self.keyed && s.0 == self.hover);
         let i = if step != 0 { now.map_or(if step > 0 { 0 } else { l.len() - 1 }, |i| (i as i64 + step).rem_euclid(l.len() as i64) as usize) } else {
@@ -923,12 +1072,31 @@ impl Mon {
 /// Which way round to lay things out, so that they read from top to bottom or left to right.
 fn flip(a: f64) -> f64 { if a.sin() > 0.01 || (a.sin().abs() < 0.01 && a.cos() < 0.0) { -1.0 } else { 1.0 } }
 
+/// Today as "Mon, 28 Dec", which nobody can read as another day.
+fn short_date() -> String {
+    let t = crate::ui::clock();
+    format!("{}, {} {}", ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][t.tm_wday as usize % 7], t.tm_mday, ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][t.tm_mon as usize % 12])
+}
 /// Today, in days since 1970.
 pub fn today() -> i64 { let t = crate::ui::clock(); days(t.tm_year as i64 + 1900, t.tm_mon as i64 + 1, t.tm_mday as i64) }
 /// A time in a track: 3:07, or 1:02:09.
 fn span(s: f64) -> String { let s = s.max(0.0) as u64; if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
 fn pill(items: Vec<Item>, max: f64) -> Look { Look { shape: Shape::Pill, items, width: None, max, tail: 0, lit: false } }
 fn notes(e: &Env) -> &[Value] { e.st["notifications"]["list"].as_array().map_or(&[], |a| a) }
+/// The card of a password: what it is for, and a lock that looks like the avatar.
+fn lock(e: &Env, text: String, what: String, bad: bool) -> Item { Item { at: bad as usize, ..Item::new(Kind::Text, if e.cat() { "@lockcat" } else { "@lock" }, text).note(what) } }
+/// The well-known long sentences, said shortly. Anything else is shown as it came, because it may matter.
+fn brief(title: &str, text: &str) -> (String, String) {
+    let t = text.trim();
+    if let Some(r) = ["Authentication is required to ", "Authentication is needed to "].iter().find_map(|p| t.strip_prefix(p)) {
+        let mut c = r.trim_end_matches('.').chars();
+        return (c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default(), String::new());
+    }
+    if title.is_empty() || title == t { return (t.into(), String::new()); }
+    if t == "The login keyring did not get unlocked when you logged into your computer." { return (title.into(), String::new()); }
+    let name = t.strip_prefix("An application wants access to the keyring ").and_then(|r| r.strip_suffix(", but it is locked"));
+    (title.into(), name.unwrap_or(t).into())
+}
 fn heading(n: &Value) -> &str { n["title"].as_str().filter(|t| !t.is_empty()).or(n["app"].as_str()).unwrap_or("Message") }
 /// A message on a blade.
 fn note(n: &Value, e: &Env, lines: usize, max: f64) -> (String, Look) {
@@ -936,6 +1104,8 @@ fn note(n: &Value, e: &Env, lines: usize, max: f64) -> (String, Look) {
     let icon = if s("icon").starts_with('/') { s("icon").to_string() } else { apps::icon_for(&e.apps, if s("icon").is_empty() { s("app") } else { s("icon") }) };
     let mut i = Item::new(Kind::Note, &icon, heading(n).replace('\n', " ")).note(s("body").split_whitespace().collect::<Vec<_>>().join(" ")).act(":note", json!(n["id"]));
     i.at = lines;
+    // A message about a picture shows the picture.
+    if n["picture"] == true { i = Item { kind: Kind::Cover, icon: s("icon").into(), at: 60, ..i }; }
     (format!("m{}", n["id"]), pill(vec![i], max))
 }
 /// What can be done with a message: open it, its own buttons, dismiss it.
@@ -947,4 +1117,20 @@ fn answers(n: &Value) -> Vec<Item> {
     v.extend(l.iter().filter(|a| a["key"] != "default").take(3).map(|a| go(a, "", a["label"].as_str().unwrap_or(""))));
     v.push(Item::new(Kind::Text, "@close", "Dismiss").act("notification.close", json!({ "id": id })));
     v
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn short_words() {
+        let b = |t: &str, x: &str| super::brief(t, x);
+        let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(b("", "Authentication is required to install software."), s("Install software", ""));
+        assert_eq!(b("", "Authentication is needed to run `/usr/bin/true' as the super user"), s("Run `/usr/bin/true' as the super user", ""));
+        assert_eq!(b("Unlock Keyring", "An application wants access to the keyring \u{201c}Work\u{201d}, but it is locked"), s("Unlock Keyring", "\u{201c}Work\u{201d}"));
+        assert_eq!(b("Unlock Login Keyring", "The login keyring did not get unlocked when you logged into your computer."), s("Unlock Login Keyring", ""));
+        // What is not known is never cut.
+        assert_eq!(b("New", "Something else entirely."), s("New", "Something else entirely."));
+        assert_eq!(b("", "Fahrwerk entsperren"), s("Fahrwerk entsperren", ""));
+    }
 }

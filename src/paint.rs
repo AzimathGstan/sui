@@ -33,8 +33,10 @@ const GLYPHS: &[(&str, &str)] = &[
     ("bt", "m7 7.5 10 9-5 4.5V3l5 4.5-10 9"),
     ("bell", "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.500h-15zM10.5 21h3"),
     ("moon", "M19.5 14A8 8 0 0 1 10 4.5a8 8 0 1 0 9.5 9.500z"),
+    ("minus", "M6 12H18"), ("plus", "M6 12H18M12 6V18"),
     ("play", "M8 5.5v13l10-6.5z"), ("pause", "M8.5 6v12M15.5 6v12"), ("next", "M6 6v12l8-6zM17.5 6v12"), ("left", "M14.500 6l-6 6 6 6"), ("right", "M9.500 6l6 6-6 6"), ("prev", "M18 6v12l-8-6zM6.500 6v12"), ("clip", "M6 5.500h12V20H6zM9 3.500h6v4H9zM9 12h6M9 16h4"),
     ("cal", "M4 6h16v14H4zM4 10.5h16M8.5 3.5V7m7-3.5V7"), ("snip", "M4 8.5V4h4.5M15.5 4H20v4.5M20 15.5V20h-4.5M8.5 20H4v-4.5"),
+    ("screen", "M3 5h18v11H3zM8.5 20h7M12 16v4"), ("box", "M5 5h14v14h-14z"), ("ticked", "M5 5h14v14h-14zM8.5 12l2.5 2.5 4.5-5"),
     ("lock", "M6 11h12v9h-12zM8.500 11V8a3.5 3.5 0 0 1 7 0v3"), ("power", "M12 4v8M7.5 6.800a7.5 7.5 0 1 0 9 0"),
 ];
 
@@ -94,7 +96,7 @@ pub fn glyph(cr: &Context, name: &str, cx: f64, cy: f64, size: f64, c: Rgb) {
 /// "@name" is a line icon, anything else a program icon.
 pub fn icon(cr: &Context, ic: &mut Icons, name: &str, cx: f64, cy: f64, size: f64, c: Rgb) { icon_or(cr, ic, name, "app", cx, cy, size, c) }
 #[allow(clippy::too_many_arguments)]
-fn icon_or(cr: &Context, ic: &mut Icons, name: &str, or: &str, cx: f64, cy: f64, size: f64, c: Rgb) {
+pub fn icon_or(cr: &Context, ic: &mut Icons, name: &str, or: &str, cx: f64, cy: f64, size: f64, c: Rgb) {
     if let Some(g) = name.strip_prefix('@') { return glyph(cr, g, cx, cy, size, c); }
     let Some(s) = ic.get(name) else { return glyph(cr, or, cx, cy, size, c) };
     let _ = cr.save();
@@ -105,7 +107,7 @@ fn icon_or(cr: &Context, ic: &mut Icons, name: &str, or: &str, cx: f64, cy: f64,
     let _ = cr.restore();
 }
 /// The colour of a battery: green above a half, then amber, and red near the end.
-pub fn charge(t: &Theme, level: f64) -> Rgb { if level >= 50.0 { t.good } else if level > 32.0 { mix(t.accent, t.good, (level - 32.0) / 18.0) } else { mix(t.alert, t.accent, ((level - 15.0) / 17.0).max(0.0)) } }
+pub fn charge(t: &Theme, level: f64) -> Rgb { let half = (0.98, 0.77, 0.27); if level >= 50.0 { t.good } else if level > 32.0 { mix(half, t.good, (level - 32.0) / 18.0) } else { mix(t.alert, half, ((level - 15.0) / 17.0).max(0.0)) } }
 /// Draws a shape with a coloured edge inside its lower side, like the shade in a comic. `side` is the way the shape faces, and the colour is on the other.
 pub fn shade(cr: &Context, c: Option<Rgb>, side: f64, body: impl Fn(&Context)) {
     let Some(c) = c else { return body(cr) };
@@ -139,7 +141,10 @@ pub struct Labels(std::collections::HashMap<(String, u32, [u8; 3], u64), (ImageS
 impl Labels {
     pub fn clear(&mut self) { self.0.clear(); }
     /// `k` is the size of the moment, `res` the scale of the monitor.
-    pub fn put(&mut self, cr: &Context, font: &str, s: &str, (cx, cy): (f64, f64), px: f64, k: f64, res: f64, c: Rgb) {
+    pub fn put(&mut self, cr: &Context, font: &str, s: &str, (cx, cy): (f64, f64), px: f64, k: f64, res: f64, c: Rgb) { self.beside(cr, font, s, (cx, cy), px, k, res, c, 0.0) }
+    /// `side` is 0 for text around the point, -1 for text that ends there and 1 for text that starts there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn beside(&mut self, cr: &Context, font: &str, s: &str, (cx, cy): (f64, f64), px: f64, k: f64, res: f64, c: Rgb, side: f64) {
         let key = (s.to_string(), (px * 8.0) as u32, [c.0, c.1, c.2].map(|v| (v * 255.0) as u8), res.to_bits());
         if self.0.len() > 80 && !self.0.contains_key(&key) { self.0.clear(); }
         if !self.0.contains_key(&key) {
@@ -154,7 +159,7 @@ impl Labels {
         let _ = cr.save();
         cr.translate(cx, cy);
         cr.scale(k / res, k / res);
-        cr.translate(-w * res, -h * res);
+        cr.translate((side * (w - 1.0) - w) * res, -h * res);
         if cr.set_source_surface(img, 0.0, 0.0).is_ok() { let _ = cr.paint(); }
         let _ = cr.restore();
     }
@@ -181,7 +186,7 @@ pub fn put(cr: &Context, l: &Layout, x: f64, y: f64, c: Rgb) { ink(cr, c); cr.mo
 pub fn centred(cr: &Context, font: &str, s: &str, cx: f64, cy: f64, px: f64, c: Rgb) { let l = text(cr, font, s, px, 2, Fit::Free); let (w, h) = size(&l); put(cr, &l, cx - w / 2.0, cy - h / 2.0, c); }
 
 /// `On` is a blade that is switched on. `Note` is a message on a blade: a title with `at` lines under it.
-/// `Cover` has a picture that is `at` wide. `Month` is the head of the calendar.
+/// `Cover` has a picture that is `at` wide. `Month` is the head of a ring: a name between two buttons.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind { Text, On, Note, Cover, Month, Meter, Key, KeyOn, Row, Sel, Button, Gold, Typing }
 #[derive(Clone, PartialEq, Debug)]
@@ -199,10 +204,30 @@ pub enum Shape { Pill, Say, Mine }
 #[derive(Clone, PartialEq, Debug)]
 pub struct Look { pub shape: Shape, pub items: Vec<Item>, pub width: Option<f64>, pub max: f64, pub tail: usize, pub lit: bool }
 pub struct Sprite { pub img: ImageSurface, pub w: f64, pub h: f64, pub k: f64, pub hits: Vec<([f64; 4], usize)> }
-pub const PAD: f64 = 2.0;
+pub const PAD: f64 = 8.0;
 /// Width of the cards beside the calendar.
 pub const CARD: f64 = 216.0;
 
+/// The colour of a volume: amber, and redder the nearer it is to the loudest.
+pub fn loud(t: &Theme, level: f64) -> Rgb { mix(t.accent, t.alert, ((level - 70.0) / 30.0).clamp(0.0, 1.0)) }
+fn w_of(i: &Item, w: f64) -> f64 { (w * i.at.min(100) as f64 / 100.0).round() }
+/// The lock on a card that wants a password: a cat's avatar gives it ears, and a wrong password makes it red.
+fn latch(cr: &Context, t: &Theme, (x, y): (f64, f64), ears: bool, bad: bool) {
+    let c = if bad { t.alert } else { t.accent };
+    let _ = cr.save();
+    cr.translate(x, y);
+    cr.set_line_width(3.2); cr.set_line_cap(cairo::LineCap::Round); cr.set_line_join(cairo::LineJoin::Round);
+    cr.new_path(); cr.move_to(-4.6, 2.0); cr.line_to(-4.6, -8.0); cr.arc(0.0, -8.0, 4.6, PI, 2.0 * PI); cr.line_to(4.6, 2.0);
+    ink(cr, mix(c, t.ink, 0.45)); let _ = cr.stroke();
+    ink(cr, c);
+    cr.set_line_width(2.4);
+    if ears { for s in [-1.0, 1.0] { cr.new_path(); cr.move_to(s * 12.3, 6.0); cr.line_to(s * 13.4, -7.5); cr.line_to(s * 6.6, 1.0); cr.close_path(); let _ = cr.fill_preserve(); let _ = cr.stroke(); } }
+    let _ = cr.save(); cr.translate(-13.5, 0.0); round(cr, 0.0, 0.0, 27.0, 19.0, [8.0; 4]); let _ = cr.fill(); let _ = cr.restore();
+    ink(cr, t.on_accent);
+    cr.new_path(); cr.arc(0.0, 7.0, 2.6, 0.0, 2.0 * PI); let _ = cr.fill();
+    cr.set_line_width(2.4); cr.move_to(0.0, 8.0); cr.line_to(0.0, 12.5); let _ = cr.stroke();
+    let _ = cr.restore();
+}
 /// Lays a piece out and, with `draw`, paints it. Measuring and painting share the code, so they cannot disagree.
 fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<usize>, sz: (f64, f64), draw: bool) -> (f64, f64, Vec<([f64; 4], usize)>) {
     let mut hits = vec![];
@@ -256,16 +281,41 @@ fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<u
             return (z + 15.0 + w.max(bw).min(look.max) + 18.0, h, hits);
         }
         if look.items[0].kind == Kind::Month {
-            // The name of the month between two arrows.
-            let w = look.max;
+            // The name of the month between two arrows, or of a sound on a bar that is filled as far as it is loud.
+            let (w, bar) = (look.max, look.items[1].act.is_some().then(|| w_of(&look.items[1], look.max)));
             if draw {
+                if let Some(full) = bar {
+                    let i = &look.items[1];
+                    let _ = cr.save();
+                    round(cr, 0.0, 0.0, w, 38.0, [19.0; 4]);
+                    cr.clip();
+                    ink(cr, if i.warn { t.line } else { loud(t, i.at as f64) });
+                    cr.rectangle(0.0, 0.0, full, 38.0);
+                    let _ = cr.fill();
+                    let _ = cr.restore();
+                    round(cr, 0.0, 0.0, w, 38.0, [19.0; 4]);
+                    ink(cr, t.line);
+                    cr.set_line_width(1.0);
+                    let _ = cr.stroke();
+                }
                 for (n, x) in [(0, 20.0), (2, w - 20.0)] {
                     if hover == Some(n) { cr.new_path(); cr.arc(x, 19.0, 14.0, 0.0, 2.0 * PI); ink(cr, t.hover); let _ = cr.fill(); }
-                    glyph(cr, &look.items[n].icon[1..], x, 19.0, 18.0, t.ink);
+                    if bar.is_none() { glyph(cr, &look.items[n].icon[1..], x, 19.0, 18.0, t.ink); }
                 }
-                centred(cr, &t.font, &look.items[1].text, w / 2.0, 19.0, 15.0, t.ink);
+                // What stands on the filled part is dark, so that it can be read on both.
+                if let Some(full) = bar {
+                    for (x, len, c) in [(0.0, full, if look.items[1].warn { t.ink } else { t.on_accent }), (full, w - full, t.ink)] {
+                        let _ = cr.save();
+                        cr.rectangle(x, 0.0, len.max(0.0), 38.0);
+                        cr.clip();
+                        for (n, x) in [(0, 20.0), (2, w - 20.0)] { glyph(cr, &look.items[n].icon[1..], x, 19.0, 18.0, if hover == Some(n) { t.ink } else { c }); }
+                        centred(cr, &t.font, &look.items[1].text, w / 2.0, 19.0, 15.0, c);
+                        let _ = cr.restore();
+                    }
+                } else { centred(cr, &t.font, &look.items[1].text, w / 2.0, 19.0, 15.0, t.ink); }
             }
             for (n, x) in [(0, 0.0), (2, w - 40.0)] { hits.push(([x, 0.0, 40.0, 38.0], n)); }
+            if bar.is_some() { hits.push(([40.0, 0.0, w - 80.0, 38.0], 1)); }
             return (w, 38.0, hits);
         }
         let mut x = if keys { 5.0 } else { 11.0 };
@@ -294,13 +344,26 @@ fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<u
     let mine = look.shape == Shape::Mine;
     if draw {
         let mut r = [19.0; 4];
-        if !mine && look.tail < 4 { r[look.tail] = 5.0; }
+        // The tip of a speech bubble: the answer points at the avatar, and yours at you, on the other end.
+        let tip = if look.tail > 3 { None } else if mine { Some(look.tail ^ 1) } else { Some(look.tail) };
+        if let Some(n) = tip { r[n] = 17.0; }
+        let (body, edge) = if mine { (t.mine, mix(t.mine, t.ink, 0.2)) } else { (t.raised, t.line) };
         round(cr, 0.0, 0.0, sz.0, sz.1, r);
-        ink(cr, if mine { t.mine } else { t.raised });
+        ink(cr, body);
         let _ = cr.fill_preserve();
-        ink(cr, if mine { mix(t.mine, t.ink, 0.2) } else { t.line });
+        ink(cr, edge);
         cr.set_line_width(1.0);
         let _ = cr.stroke();
+        if let Some(n) = tip {
+            let (right, low) = (n == 1 || n == 2, n > 1);
+            let _ = cr.save();
+            cr.translate(if right { sz.0 } else { 0.0 }, if low { sz.1 } else { 0.0 });
+            cr.scale(if right { 1.0 } else { -1.0 }, if low { 1.0 } else { -1.0 });
+            let line = || { cr.new_path(); cr.move_to(0.0, -17.0); cr.curve_to(0.0, -8.0, 2.0, -3.0, 6.5, 0.0); cr.curve_to(1.0, 1.2, -4.0, 0.2, -8.0, -2.6); };
+            line(); cr.line_to(-13.0, -13.0); cr.close_path(); ink(cr, body); let _ = cr.fill();
+            line(); ink(cr, edge); let _ = cr.stroke();
+            let _ = cr.restore();
+        }
     }
     let room = look.width.unwrap_or(look.max) - 12.0;
     let (mut y, mut wide, mut col) = (6.0, 0.0f64, 0);
@@ -365,7 +428,8 @@ fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<u
                 y += h + 10.0;
             }
             _ => {
-                let head = !i.note.is_empty();
+                let (head, top, lock) = (!i.note.is_empty(), y, i.icon.starts_with("@lock"));
+                let room = if lock { room - 42.0 } else { room };
                 if head {
                     let l = text(cr, &t.font, &i.note, 15.0, 2, Fit::Wrap(room - 18.0));
                     l.set_height(-2);
@@ -381,6 +445,10 @@ fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<u
                     if draw { put(cr, &l, 15.0, y + if head { 0.0 } else { 5.0 }, if i.warn { t.alert } else if head { mix(t.ink, t.mute, 0.6) } else { t.ink }); }
                     wide = wide.max(w + 18.0);
                     y += h + if head { 5.0 } else { 10.0 };
+                }
+                if lock {
+                    if draw { latch(cr, t, (room + 24.0, top + 20.0), i.icon == "@lockcat", i.at == 1); }
+                    y = y.max(top + 46.0);
                 }
                 if let Some(_a) = &i.act { hits.push(([6.0, 6.0, room, y - 6.0], n)); }
             }

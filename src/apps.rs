@@ -55,11 +55,10 @@ pub fn launch_command(id: &str, terminal: &str) -> Result<String, String> {
 }
 
 /// The icon of a window, found through its class.
-pub fn icon_for(apps: &[App], class: &str) -> String {
+pub fn icon_for(apps: &[App], class: &str) -> String { find(apps, class).map_or(class.to_lowercase(), |a| a.icon.clone()) }
+pub fn find<'a>(apps: &'a [App], class: &str) -> Option<&'a App> {
     let c = class.to_lowercase();
-    apps.iter().find(|a| a.class == c || a.id.to_lowercase() == c)
-        .or_else(|| apps.iter().find(|a| a.id.to_lowercase().rsplit('.').next() == Some(c.as_str())))
-        .map_or(c.clone(), |a| a.icon.clone())
+    apps.iter().find(|a| a.class == c || a.id.to_lowercase() == c).or_else(|| apps.iter().find(|a| a.id.to_lowercase().rsplit('.').next() == Some(c.as_str())))
 }
 
 #[cfg(test)]
