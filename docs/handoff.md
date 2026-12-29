@@ -29,8 +29,15 @@ Built last, asked for by the user on 2026-12-28 and running on their first compu
     }
     ```
 
-15. **The lock screen** (`src/lock.rs`, `lock_test`), asked for on 2026-12-28. Not tried with the user's real password yet: `python3 tools/try.py lock` checks it once before it locks. `~/.config/hypr/hypridle.conf` still starts `hyprlock` after 5 minutes and before suspend. The user approved the plan in which that changes only after their own try, so ask then. No key locks yet: Super + L is a layout key of theirs.
+15. **The lock screen** (`src/lock.rs`, `lock_test`), asked for on 2026-12-28. Not tried with the user's real password yet: `python3 tools/try.py lock` checks it once before it locks. On the desktop computer `~/.config/hypr/hypridle.conf` locks with sui since 2026-12-29 (the user agreed), after 5 minutes and before suspend, with `hyprlock` only when sui fails; a copy of the old file lies beside it. The laptop's file was not looked at. No key locks yet: Super + L is a layout key of theirs.
 16. From their feedback of the same day: the clipboard is a list, lists that turn keep their direction and slide in at the ends, password cards stay open and shake, the shadow of the wall clock is softer. Known and not fixed: on a monitor that is rotated, the dot takes its own fur for content and hops every few seconds (`busy` gets the picture unrotated).
+
+17. A slow, steady wind moves the clouds and the grass of the soft cat's scene (`src/scene.rs`, `air_test`), asked for on 2026-12-29. Two versions with gusts and pauses came first, and the user wanted it "more constantly and slower". `SUI_BREEZE` sets in tests how long it goes on after the avatar fell asleep. Never start two test desktops at the same moment, they take each other's screens: `run.sh` starts its lanes one after the other. A sky that follows the time of day was offered in the same talk, and the user only picked the small movements.
+18. In a long list near a corner of the side edge the small buttons slid under the soft cat (a picture from the user, 2026-12-29). Such a place now shows five blades instead of seven small ones, and the buttons stay further out (`room` and `hub` in `src/dot.rs`, `nine_test`).
+19. Long lines on the chosen blade, or on the one under the pointer, pass by so that all of them can be read: twice, then they rest (the user's idea, 2026-12-29; `read_test`). It draws only that blade again (`Surf::patch`): 9% of a core while it moves, 39% when the whole fan was drawn.
+20. Known, not fixed: about one in 200 very fast drags of the dot (across the screen in 90 ms) stops on the way when the computer is busy (`drag_test`). Older builds do it too.
+21. The z of a sleeping avatar rise and fade in a loop (`Mon::snore`, `zzz_test`).
+22. On a wide monitor the dot vanished on its way from the wallpaper back to the edge, because the surface of the workspace fan ended before its home place. The surface now covers that too (`back_test`, which needs `numpy`, `ffmpeg` and `wf-recorder`).
 
 Before that, on 2026-12-26: the cats react (microphone, camera, and the headphones we added), the battery is the background of the Wi-Fi row with a coloured edge on the avatar, and the dot goes to the right side first.
 

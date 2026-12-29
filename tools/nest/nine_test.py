@@ -13,3 +13,15 @@ for i,(px,py) in enumerate(P):
     closed();time.sleep(.2)
 f.terminate()
 ok('home again',dot()==HOME,dot())
+# near a corner of the side edge a long list must not pull the small buttons under the soft cat
+F=T+'/rcfg/sui/config.json';open(F,'w').write(json.dumps({"face":"soft_cat","avatar_theme":True,"dodge":False,"wall_clock":False}));time.sleep(1)
+for i in range(5): bus(f"notify-send 'Message {i}' 'a few words'").wait()
+time.sleep(.3);closed()
+def pale(b):
+    # the largest piece in the colour of a button that is on: the Wi-Fi and the Bluetooth together
+    sh(f"grim -g '{b[0]},{b[1]} {b[2]}x{b[3]}' {T}/hub.png");return int(sh(f"magick {T}/hub.png -fuzz 3% -fill black +opaque '#f8e8ee' -fill white -opaque '#f8e8ee' -format '%[fx:round(mean*w*h)]' info:") or 0)
+A={}
+for y in (400,300,212,120):
+    x0,y0=dot();vp('m',x0+30,y0+30,'w',40,'d','g',1244,y,160,'u','m',300,640);time.sleep(.6);sh(S+' call dot.open --what messages');wait(fan);time.sleep(.9);shot(f'hub{y}');A[y]=pale((1244-125,y-100,125,200));closed();time.sleep(.3)
+print('     pale pixels of the buttons:',A);ok('the small buttons are never under the cat',min(A.values())>900,A)
+print(f'{sum(R)}/{len(R)}')

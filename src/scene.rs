@@ -1,4 +1,5 @@
-//! A wallpaper for an avatar, drawn by code: no picture file, and sharp on every monitor. It stands still.
+//! A wallpaper for an avatar, drawn by code: no picture file, and sharp on every monitor. The scene itself stands still. Clouds and grass are
+//! small pictures on top of it, which a slow wind moves.
 use crate::paint::Rgb;
 use cairo::{Context, LinearGradient};
 use std::f64::consts::PI;
@@ -25,7 +26,7 @@ pub fn place(face: &str, w: f64, h: f64) -> Option<(f64, f64, f64)> {
     // The numbers under the cat end 42 units below its middle, and stand on the hill.
     (face == "soft_cat").then(|| ((w * 0.67).min(w - 56.0 * z).max(w / 2.0), h * 0.81 - 42.0 * z, z))
 }
-/// Draws the scene of an avatar, `w` by `h` large. False when it has none yet.
+/// Draws the scene of an avatar, `w` by `h` large, without what moves. False when it has none yet.
 pub fn draw(cr: &Context, face: &str, w: f64, h: f64) -> bool { if face == "soft_cat" { dusk(cr, w, h); true } else { false } }
 
 /// Soft: dusk over hills that look like cushions, in the plum of its fur.
@@ -43,13 +44,6 @@ fn dusk(cr: &Context, w: f64, h: f64) {
     // The low sun, with two soft rings around it.
     let (sx, sy) = (w * 0.30, h * 0.55);
     for (r, a) in [(25.0, 0.10), (18.5, 0.16), (12.5, 1.0)] { round(cr, sx, sy, r * u); fill(cr, 0xffe3c2, a); }
-    // Clouds: a flat bottom with round tops.
-    for (x, y, s, a) in [(0.62, 0.27, 1.0, 0.50), (0.13, 0.36, 0.72, 0.42), (0.88, 0.45, 0.62, 0.38)] {
-        let (x, y, s) = (x * w, y * h, s * u);
-        cr.new_path();
-        for (dx, r) in [(-9.0, 3.0), (-4.0, 5.0), (2.5, 6.4), (8.5, 4.0), (12.5, 2.4)] { cr.new_sub_path(); cr.arc(x + dx * s, y, r * s, PI, 2.0 * PI); cr.close_path(); }
-        fill(cr, 0xffd9d2, a);
-    }
     // Cushions, from the far ones to the near ones: the middle, half the width, the top, the colour of the top and of the bottom.
     for (at, half, top, light, dark) in [
         (0.06, 0.34, 0.640, 0xc27d97, 0xa9698c), (0.56, 0.40, 0.655, 0xb97693, 0xa06388), (1.02, 0.33, 0.625, 0xc27d97, 0xa9698c),
@@ -82,13 +76,63 @@ fn dusk(cr: &Context, w: f64, h: f64) {
         for n in 0..=8 { let r = n as f64 / 8.0; g.add_color_stop_rgba(r, 0.13, 0.07, 0.16, a * ((-3.2 * r * r).exp() - 0.04).max(0.0)); }
         let _ = cr.set_source(&g); round(cr, 0.0, 0.0, 1.0); let _ = cr.fill(); let _ = cr.restore();
     }
-    // Grass beside it, and further away.
-    for (x, y, s) in [(cx - 60.0 * z, ground + 3.0 * z, 1.0), (cx + 57.0 * z, ground + 5.0 * z, 0.8), (cx - 78.0 * z, ground + 9.0 * z, 0.7)] {
-        for (lean, tall) in [(-5.0, 9.0), (-1.5, 14.0), (2.5, 11.5), (6.0, 7.5)] {
-            let (s, x) = (s * z, x + lean * 0.35 * s * z);
-            cr.new_path(); cr.move_to(x - 0.9 * s, y); cr.quad(x - 0.5 * s, y - tall * 0.6 * s, x + lean * s, y - tall * s); cr.quad(x + 1.1 * s, y - tall * 0.5 * s, x + 0.9 * s, y); cr.close_path();
-            fill(cr, 0x8f5a83, 1.0);
-        }
+}
+
+/// The wind in a scene: how far it has carried the clouds, as a part of the width, how long it has been swaying the grass, and how strong it is, from 0 to 1.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Wind { pub far: f64, pub t: f64, pub force: f64 }
+/// How far the clouds come in a second. The fastest one needs about five minutes for the whole width.
+const DRIFT: f64 = 0.0035;
+impl Wind {
+    /// Goes on for `dt` seconds. It rises and dies down slowly. Returns false once it is still.
+    pub fn blow(&mut self, dt: f64, on: bool) -> bool {
+        self.force = (self.force + if on { dt } else { -dt } / 3.0).clamp(0.0, 1.0);
+        self.far += DRIFT * dt * self.force;
+        self.t += dt;
+        on || self.force > 0.0
+    }
+}
+/// Clouds: where, how large, how solid, and how fast.
+const CLOUDS: [(f64, f64, f64, f64, f64); 3] = [(0.62, 0.27, 1.0, 0.50, 1.0), (0.13, 0.36, 0.72, 0.42, 0.75), (0.88, 0.45, 0.62, 0.38, 0.6)];
+/// Tufts of grass beside the avatar: from its middle and from the ground, and how large.
+const GRASS: [(f64, f64, f64); 3] = [(-60.0, 3.0, 1.0), (57.0, 5.0, 0.8), (-78.0, 9.0, 0.7)];
+/// Whether one of them keeps its shape and only changes its place.
+pub fn stiff(n: usize) -> bool { n < CLOUDS.len() }
+/// How many things in a scene move on their own.
+pub fn bits(face: &str) -> usize { if face == "soft_cat" { CLOUDS.len() + GRASS.len() } else { 0 } }
+/// Everything needed to draw one of them: its place, its size, and for a cloud how solid it is, for grass how far it bends.
+fn bit(face: &str, n: usize, (w, h): (f64, f64), wind: Wind) -> Option<(bool, f64, f64, f64, f64)> {
+    let u = w.min(h) / 100.0;
+    // A cloud that leaves on the right comes back on the left, both out of sight.
+    if let Some((x, y, s, a, fast)) = CLOUDS.get(n) { return Some((true, ((x + 0.2 + wind.far * fast).rem_euclid(1.4) - 0.2) * w, y * h, s * u, *a)); }
+    let (x, y, s) = GRASS.get(n - CLOUDS.len())?;
+    let (cx, cy, z) = place(face, w, h)?;
+    // The wind comes from the left, so each tuft bends a little later than the one before. Two slow waves that never quite meet, so it does not look like a clock.
+    let q = wind.t - 0.9 * (x + 78.0) / 135.0;
+    let bend = wind.force * (0.34 + 0.24 * (q * 2.0 * PI / 6.5).sin() + 0.14 * (q * 2.0 * PI / 10.7).sin());
+    Some((false, cx + x * z, cy + (42.0 + y) * z, s * z, bend))
+}
+/// The part of the scene that one of them needs, in whole units: left, top, width, height. The size never changes, only the place. The last number is how much further right it is, less than one unit.
+pub fn room(face: &str, n: usize, size: (f64, f64), wind: Wind) -> Option<([i32; 4], f64)> {
+    let (cloud, x, y, s, _) = bit(face, n, size, wind)?;
+    let (l, up, wide, tall) = if cloud { (12.5, 6.5, 28.0, 6.5) } else { (8.0, 14.5, 24.0, 15.0) };
+    let left = x - l * s;
+    Some(([left.floor() as i32 - 1, (y - up * s).floor() as i32 - 1, (wide * s).ceil() as i32 + 3, (tall * s).ceil() as i32 + 3], left - left.floor()))
+}
+/// Draws one of them in the units of the scene.
+pub fn draw_bit(cr: &Context, face: &str, n: usize, size: (f64, f64), wind: Wind) {
+    let Some((cloud, x, y, s, a)) = bit(face, n, size, wind) else { return };
+    if cloud {
+        // A flat bottom with round tops.
+        cr.new_path();
+        for (dx, r) in [(-9.0, 3.0), (-4.0, 5.0), (2.5, 6.4), (8.5, 4.0), (12.5, 2.4)] { cr.new_sub_path(); cr.arc(x + dx * s, y, r * s, PI, 2.0 * PI); cr.close_path(); }
+        return fill(cr, 0xffd9d2, a);
+    }
+    for (lean, tall) in [(-5.0, 9.0), (-1.5, 14.0), (2.5, 11.5), (6.0, 7.5)] {
+        // The tip goes furthest and sinks a little, the foot stays.
+        let (x, by, low) = (x + lean * 0.35 * s, 0.62 * a * tall * s, 0.16 * a * tall * s);
+        cr.new_path(); cr.move_to(x - 0.9 * s, y); cr.quad(x - 0.5 * s + 0.3 * by, y - tall * 0.6 * s, x + lean * s + by, y - tall * s + low); cr.quad(x + 1.1 * s + 0.25 * by, y - tall * 0.5 * s, x + 0.9 * s, y); cr.close_path();
+        fill(cr, 0xb9819f, 1.0);
     }
 }
 
@@ -104,6 +148,22 @@ mod tests {
             if let Some(d) = std::env::var_os("SUI_SHEET") { s.write_to_png(&mut std::fs::File::create(std::path::Path::new(&d).join(format!("scene-{w}.png"))).unwrap()).unwrap(); }
             assert!(s.data().unwrap().chunks(4).all(|p| p[3] == 255), "{w}x{h} has holes");
         }
+        // Nothing that moves is ever cut off, wherever it is.
+        for (size, n) in [(1920.0, 1080.0), (1080.0, 1920.0), (3440.0, 1440.0)].into_iter().flat_map(|s| (0..bits("soft_cat")).map(move |n| (s, n))) { for k in 0..60 {
+            let wind = Wind { far: k as f64 * 0.11, t: k as f64 * 0.7, force: 1.0 };
+            let ([x, y, w, h], _) = room("soft_cat", n, size, wind).unwrap();
+            let mut s = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).unwrap();
+            { let cr = Context::new(&s).unwrap(); cr.translate(-x as f64, -y as f64); draw_bit(&cr, "soft_cat", n, size, wind); }
+            let (row, d) = (s.stride() as usize, s.data().unwrap());
+            let hit = |x: i32, y: i32| d[y as usize * row + x as usize * 4 + 3] > 0;
+            assert!((0..w).any(|x| (0..h).any(|y| hit(x, y))), "{n} is empty at {k}");
+            assert!((0..h).all(|y| !hit(0, y) && !hit(w - 1, y)) && (0..w).all(|x| !hit(x, 0)), "{n} is cut off at {k} on {size:?}");
+        } }
+        // It rises slowly, dies down again, and then the grass stands as before.
+        let mut wind = Wind::default();
+        for _ in 0..100 { assert!(wind.blow(0.1, true)); }
+        assert!(wind.force == 1.0 && wind.far > 0.02 && wind.far < 0.035);
+        assert!((0..100).any(|_| !wind.blow(0.1, false)) && bit("soft_cat", 4, (1920.0, 1080.0), wind).unwrap().4 == 0.0);
         for (_, c) in colors("soft_cat").unwrap() { assert!(crate::config::color(c).is_some()); }
         for (f, _) in crate::config::FACES { assert_eq!(colors(f).is_some(), f == "soft_cat"); }
     }

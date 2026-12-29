@@ -203,7 +203,27 @@ pub enum Shape { Pill, Say, Mine }
 /// Everything needed to draw one piece. Two equal looks give the same picture, so it is only drawn when this changes.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Look { pub shape: Shape, pub items: Vec<Item>, pub width: Option<f64>, pub max: f64, pub tail: usize, pub lit: bool }
-pub struct Sprite { pub img: ImageSurface, pub w: f64, pub h: f64, pub k: f64, pub hits: Vec<([f64; 4], usize)> }
+/// `over` is how much of its longest line does not fit. With `runs` those lines are left out of the picture, to be moved through it.
+pub struct Sprite { pub img: ImageSurface, pub w: f64, pub h: f64, pub k: f64, pub hits: Vec<([f64; 4], usize)>, pub over: f64, pub runs: Vec<Run> }
+/// A line that is too long for its blade: all of it as a picture, where its window is, and how much of it does not fit.
+pub struct Run { pub img: ImageSurface, pub at: [f64; 4], pub over: f64 }
+/// Collects the lines that are too long. With `cut` they are only measured, and drawn with dots at the end.
+struct Long { cut: bool, k: f64, over: f64, runs: Vec<Run> }
+impl Long {
+    /// Puts one line on a blade.
+    fn line(&mut self, cr: &Context, font: &str, l: &Layout, (px, b): (f64, i32), (x, y): (f64, f64), c: Rgb) {
+        if !l.is_ellipsized() { return put(cr, l, x, y, c); }
+        // Whoever wants to read a whole letter opens the message.
+        let s: String = l.text().chars().take(240).collect();
+        let all = text(cr, font, &s, px, b, if l.text().len() > s.len() { Fit::Cut(1600.0) } else { Fit::Free });
+        let ((w, h), wide) = (size(&all), l.width() as f64 / pango::SCALE as f64);
+        self.over = self.over.max(w - wide);
+        let img = (!self.cut).then(|| ImageSurface::create(Format::ARgb32, (w * self.k).ceil() as i32 + 2, (h * self.k).ceil() as i32).ok()).flatten();
+        let Some(img) = img else { return put(cr, l, x, y, c) };
+        if let Ok(cr) = Context::new(&img) { cr.scale(self.k, self.k); put(&cr, &text(&cr, font, &s, px, b, Fit::Free), 0.0, 0.0, c); }
+        self.runs.push(Run { img, at: [x, y, wide, h], over: w - wide });
+    }
+}
 pub const PAD: f64 = 8.0;
 /// Width of the cards beside the calendar.
 pub const CARD: f64 = 216.0;
@@ -229,7 +249,7 @@ fn latch(cr: &Context, t: &Theme, (x, y): (f64, f64), ears: bool, bad: bool) {
     let _ = cr.restore();
 }
 /// Lays a piece out and, with `draw`, paints it. Measuring and painting share the code, so they cannot disagree.
-fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<usize>, sz: (f64, f64), draw: bool) -> (f64, f64, Vec<([f64; 4], usize)>) {
+fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<usize>, sz: (f64, f64), draw: bool, long: &mut Long) -> (f64, f64, Vec<([f64; 4], usize)>) {
     let mut hits = vec![];
     if look.shape == Shape::Pill {
         let keys = look.items.iter().all(|i| matches!(i.kind, Kind::Key | Kind::KeyOn));
@@ -253,8 +273,9 @@ fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<u
             if draw {
                 icon_or(cr, ic, &i.icon, "bell", 23.0, h / 2.0, 20.0, t.ink);
                 let y = (h - th - bh) / 2.0;
-                put(cr, &head, 42.0, y, t.ink);
-                if bh > 0.0 { put(cr, &body, 42.0, y + th, mix(t.ink, t.mute, 0.6)); }
+                long.line(cr, &t.font, &head, (15.0, 2), (42.0, y), t.ink);
+                let c = mix(t.ink, t.mute, 0.6);
+                if i.at > 1 { put(cr, &body, 42.0, y + th, c); } else if bh > 0.0 { long.line(cr, &t.font, &body, (14.0, 0), (42.0, y + th), c); }
             }
             hits.push(([0.0, 0.0, 1e4, h], 0));
             return (42.0 + w.max(bw).min(look.max) + 16.0, h, hits);
@@ -274,8 +295,8 @@ fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<u
                 }
                 let _ = cr.restore();
                 let y = (h - th - bh) / 2.0;
-                put(cr, &head, z + 15.0, y, t.ink);
-                put(cr, &body, z + 15.0, y + th, mix(t.ink, t.mute, 0.6));
+                long.line(cr, &t.font, &head, (15.0, 2), (z + 15.0, y), t.ink);
+                long.line(cr, &t.font, &body, (13.0, 0), (z + 15.0, y + th), mix(t.ink, t.mute, 0.6));
             }
             hits.push(([0.0, 0.0, 1e4, h], 0));
             return (z + 15.0 + w.max(bw).min(look.max) + 18.0, h, hits);
@@ -331,7 +352,7 @@ fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<u
             if n > 0 { x += 13.0; }
             let (main, soft) = if on { (t.solid, mix(t.solid, t.ink, 0.35)) } else { (t.ink, t.mute) };
             if !i.icon.is_empty() { if draw { icon(cr, ic, &i.icon, x + 8.0, 18.0, 16.0, main); } x += 25.0; }
-            let mut say = |s: &str, px: f64, b: i32, cut: f64, c: Rgb| { let l = text(cr, &t.font, s, px, b, Fit::Free); let l = if size(&l).0 > cut { text(cr, &t.font, s, px, b, Fit::Cut(cut)) } else { l }; let (w, h) = size(&l); if draw { put(cr, &l, x, 18.0 - h / 2.0, c); } x += w.min(cut); };
+            let mut say = |s: &str, px: f64, b: i32, cut: f64, c: Rgb| { let l = text(cr, &t.font, s, px, b, Fit::Free); let l = if size(&l).0 > cut { text(cr, &t.font, s, px, b, Fit::Cut(cut)) } else { l }; let (w, h) = size(&l); if draw { long.line(cr, &t.font, &l, (px, b), (x, 18.0 - h / 2.0), c); } x += w.min(cut); };
             // A meter is a word and a number. Small drawings of a chip or a gauge only leave people guessing.
             if i.kind == Kind::Meter { say(&format!("{} ", i.note), 13.0, 1, 80.0, soft); say(&i.text, 15.0, 1, 60.0, main); continue }
             say(&i.text, 15.0, 1, look.max.max(130.0), main);
@@ -465,17 +486,19 @@ fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<u
 }
 
 /// `k` is how many bitmap pixels one unit gets. Pieces that will be turned are drawn larger so they stay sharp.
-pub fn sprite(look: &Look, t: &Theme, ic: &mut Icons, hover: Option<usize>, k: f64) -> Option<Sprite> {
+/// With `runs` the lines that do not fit become pictures of their own.
+pub fn sprite(look: &Look, t: &Theme, ic: &mut Icons, hover: Option<usize>, k: f64, runs: bool) -> Option<Sprite> {
+    let mut long = Long { cut: !runs, k, over: 0.0, runs: vec![] };
     let probe = ImageSurface::create(Format::A8, 1, 1).ok()?;
-    let (w, h, hits) = compose(&Context::new(&probe).ok()?, look, t, ic, hover, (0.0, 0.0), false);
+    let (w, h, hits) = compose(&Context::new(&probe).ok()?, look, t, ic, hover, (0.0, 0.0), false, &mut long);
     let (w, h) = (w.ceil(), h.ceil());
     let img = ImageSurface::create(Format::ARgb32, ((w + 2.0 * PAD) * k).ceil() as i32, ((h + 2.0 * PAD) * k).ceil() as i32).ok()?;
     let cr = Context::new(&img).ok()?;
     cr.scale(k, k);
     cr.translate(PAD, PAD);
-    compose(&cr, look, t, ic, hover, (w, h), true);
+    compose(&cr, look, t, ic, hover, (w, h), true, &mut long);
     drop(cr);
-    Some(Sprite { img, w, h, k, hits })
+    Some(Sprite { img, w, h, k, hits, over: long.over, runs: long.runs })
 }
 
 /// How busy a small picture is: the share of neighbouring pixels that differ clearly, in percent. Points where `skip` says so are left out. It gets their distance from the middle.

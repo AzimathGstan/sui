@@ -50,7 +50,7 @@ The cats pick up a **microphone** when a program listens, put on a **camera** wh
 | Memory | **about 45 MB**, every loaded library counted in full, plus swap |
 | GPU memory | **none.** It draws in software and loads no GPU driver |
 | CPU while idle | 0.2% of one core awake, up to 0.4% with a cat that swings its tail, nothing measurable asleep |
-| Code | about 6,600 lines of Rust, no UI toolkit |
+| Code | about 6,900 lines of Rust, no UI toolkit |
 
 Measured on two monitors with Hyprland 0.56 and 0.57. The 24-hour run is still to come.
 

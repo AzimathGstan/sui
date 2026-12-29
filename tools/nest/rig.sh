@@ -2,7 +2,7 @@
 # private session bus (from dbus-run-session), private system bus with pretend NetworkManager and BlueZ, then the test copy of sui
 # usage: rig.sh [note]   "note": another program owns the messages first
 . "$(dirname "$0")/env.sh"
-export SUI_SMALL=1 SUI_SOCKET=$T/r.sock XDG_CONFIG_HOME=$T/rcfg XDG_STATE_HOME=$T/rst XDG_CACHE_HOME=$T/rcache CLIPHIST_DB_PATH=$T/rcache/clip.db SUI_DEBUG=1 SUI_POLKIT_HELPER=$T/helper.sock SUI_POWER=$T/power SUI_CAMERAS=$T/cams SUI_LOCK_HELPER=$T/fakelock.sh
+export SUI_SMALL=1 SUI_SOCKET=$T/r.sock XDG_CONFIG_HOME=$T/rcfg XDG_STATE_HOME=$T/rst XDG_CACHE_HOME=$T/rcache CLIPHIST_DB_PATH=$T/rcache/clip.db SUI_DEBUG=1 SUI_POLKIT_HELPER=$T/helper.sock SUI_POWER=$T/power SUI_CAMERAS=$T/cams SUI_LOCK_HELPER=$T/fakelock.sh SUI_BREEZE=4000
 # Dark mode is a setting of the whole desktop. This keeps it in a file of the test, away from the real one.
 export GSETTINGS_BACKEND=keyfile
 export PATH=$T/stub:$PATH

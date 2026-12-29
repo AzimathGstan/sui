@@ -2,7 +2,7 @@
 use crate::{apps, dot::{Hover, Mode, Mon, B, BOX, EDGE, X, Y}, icons::Icons, paint::{busy, Act, Item, Labels, Look, Shape, Theme}, surface::*, util::*};
 use serde_json::{json, Map, Value};
 use std::{cell::{Cell, RefCell}, collections::HashSet, io::{Read, Write}, os::{fd::{AsRawFd, FromRawFd, OwnedFd}, unix::net::UnixStream}, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant, SystemTime}};
-use wayland_client::{delegate_noop, globals::{registry_queue_init, GlobalListContents}, protocol::{wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface}, Connection, Dispatch, Proxy, QueueHandle, WEnum};
+use wayland_client::{delegate_noop, globals::{registry_queue_init, GlobalListContents}, protocol::{wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface}, Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::{ext::{idle_notify::v1::client::{ext_idle_notification_v1 as idle, ext_idle_notifier_v1::ExtIdleNotifierV1}, session_lock::v1::client::{ext_session_lock_manager_v1::ExtSessionLockManagerV1, ext_session_lock_surface_v1 as sl, ext_session_lock_v1 as lock}},
     wp::{cursor_shape::v1::client::{wp_cursor_shape_device_v1::{Shape as Cursor, WpCursorShapeDeviceV1}, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1}, fractional_scale::v1::client::{wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1 as frac},
         relative_pointer::zv1::client::{zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1, zwp_relative_pointer_v1 as rel}, text_input::zv3::client::{zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3 as ime}, viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter}},
@@ -11,7 +11,7 @@ use wayland_protocols_wlr::{layer_shell::v1::client::{zwlr_layer_shell_v1::ZwlrL
 use xkbcommon::xkb;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum T { Blink, Open, Look, Think, Unroll, Land, Bye, Flash, Peek, Meters, Lists, Count, Repeat, Watch, Power, Again, Save, Sit, Shut, Free }
+pub enum T { Blink, Open, Look, Think, Unroll, Land, Bye, Flash, Peek, Meters, Lists, Count, Repeat, Watch, Power, Again, Save, Sit, Shut, Free, Still, Blow, Read, Snore }
 
 /// A search for a clear place: tiny captures, one at a time, so that no frame is held up.
 pub struct Scan { todo: Vec<(f64, f64)>, got: Vec<((f64, f64), f64)>, tried: usize, buf: Option<Buf>, now: (f64, f64) }
@@ -116,12 +116,40 @@ impl Ui {
     // The wall clock
     /// On a screen without windows the dot becomes large and sits on the wallpaper. It waits a moment, because a window often follows.
     fn rest(&mut self, i: usize) {
+        self.calm(i);
         let (m, e) = (&mut self.mons[i], &self.e);
         if m.open || m.peek || m.roll { return; }
         if e.locked { (m.perch, m.sit, m.scan) = (true, true, None); return m.aim(e, 9.0); }
         if e.st["config"]["wall_clock"] == true && m.desk["empty"] == true && !m.full { if !m.sit { e.later(m.id, 600, T::Sit); } return; }
         e.cancel(m.id, T::Sit);
         if m.perch { (m.perch, m.sit, m.at) = (false, false, m.home); m.aim(e, 14.0); }
+    }
+
+    // The wind in the scene of an avatar
+    /// Whether the wallpaper of a monitor can be seen.
+    fn bare(&self, i: usize) -> bool { self.e.locked || self.mons[i].desk["empty"] == true }
+    /// The wind blows while somebody may be looking, but not on the battery.
+    fn airy(&self, i: usize) -> bool { let m = &self.mons[i]; !m.air.is_empty() && self.bare(i) && !m.still && self.e.drain().is_none() }
+    /// Lets the wind rise if it should.
+    fn calm(&mut self, i: usize) { if self.airy(i) && self.mons[i].blew.is_none() { self.mons[i].blew = Some(Instant::now()); self.blow(i); } }
+    /// One step of the wind, 15 times a second. Only the grass is drawn, never the wallpaper.
+    fn blow(&mut self, i: usize) {
+        let (on, seen) = (self.airy(i), self.bare(i));
+        let (m, e) = (&mut self.mons[i], &self.e);
+        let Some(last) = m.blew else { return };
+        let more = m.wind.blow(last.elapsed().as_secs_f64().min(0.2), on);
+        // Behind windows it does not have to die down.
+        if !more || !seen { m.blew = None; } else { m.blew = Some(Instant::now()); e.later(m.id, 66, T::Blow); }
+        if seen { Self::air(m, e); if let Some(w) = &m.wall { w.commit(&e.g, false); } }
+    }
+    fn air(m: &mut Mon, e: &Env) {
+        let (size, wind, k) = ((m.w, m.h), m.wind, m.scale);
+        for (n, s) in m.air.iter_mut().enumerate() {
+            let Some(([x, y, ..], by)) = crate::scene::room(e.face(), n, size, wind) else { continue };
+            let stiff = crate::scene::stiff(n);
+            if !(s.drawn && stiff) && !s.paint(&e.g, k, false, None, |cr| { cr.translate(-x as f64 - if stiff { by } else { 0.0 }, -y as f64); crate::scene::draw_bit(cr, e.face(), n, size, wind); }) { continue; }
+            if stiff { s.shift(x + 1, y); s.nudge(k, by); } else { s.shift(x, y); }
+        }
     }
 
     // Opening and closing
@@ -833,6 +861,8 @@ impl Ui {
         if let Some(i) = self.idle.take() { i.destroy(); }
         let ms = if self.e.locked { 10_000 } else { (self.e.st["config"]["sleep_after"].as_f64().unwrap_or(40.0) * 1000.0) as u32 };
         self.idle = self.notifier.as_ref().map(|n| n.get_idle_notification(ms, &self.seat, &self.e.g.qh, ()));
+        // The old one would have said that somebody is back. The new one only knows about sleep that it announced itself.
+        if self.e.asleep { self.wake(true); }
     }
     fn wake(&mut self, up: bool) {
         self.e.asleep = !up;
@@ -841,6 +871,8 @@ impl Ui {
         for i in 0..self.mons.len() {
             let (m, e) = (&mut self.mons[i], &self.e);
             if !m.open { m.aim(e, if up { 16.0 } else { 9.0 }); }
+            // The wind goes on for five minutes after the avatar fell asleep, for somebody who only watches.
+            if up { m.still = false; e.cancel(m.id, T::Still); } else { e.later(m.id, std::env::var("SUI_BREEZE").ok().and_then(|v| v.parse().ok()).unwrap_or(300_000), T::Still); }
             if up { e.later(m.id, 1500, T::Blink); e.later(m.id, 700, T::Think); e.later(m.id, 3000, T::Watch); } else { for t in [T::Blink, T::Think, T::Watch] { e.cancel(m.id, t); } }
         }
     }
@@ -865,6 +897,7 @@ impl Ui {
             if !m.open && !m.full && !e.asleep && !m.roll && (e.cat() || e.face() == "eyes") { m.look = (0.0, 3.0); e.later(m.id, 700, T::Look); }
             if m.open && matches!(m.mode, Mode::Fan | Mode::Cal) { m.area(e); }
             m.aim(e, 14.0);
+            self.calm(i);
         }
     }
     fn fire(&mut self, id: u32, t: T) {
@@ -888,8 +921,12 @@ impl Ui {
             T::Count => self.count(i),
             T::Meters => if m.open { e.load = crate::daemon::system(&mut e.cpu); e.later(id, 2000, T::Meters); if m.mode == Mode::Fan { self.redo(i) } },
             T::Again => m.dirty = true,
+            T::Read => m.slide = true,
+            T::Snore => m.snore(e),
             T::Shut => self.shut(),
             T::Free => self.release(),
+            T::Still => m.still = true,
+            T::Blow => self.blow(i),
             // The eye has to follow a list that turns, so it is not turned at the full speed of the keyboard.
             T::Repeat => if let Some(k) = self.keys.held { e.later(id, 1000 / self.keys.rate.0.clamp(1, if m.open && m.sub() { 11 } else { 1000 }) as u64, T::Repeat); self.key(k) },
             T::Save => { let _ = std::fs::create_dir_all(state_dir()); let _ = std::fs::write(state_dir().join("dot.json"), self.homes.to_string()); }
@@ -905,13 +942,14 @@ impl Ui {
         }
         if self.e.icons.borrow_mut().finished() { for m in &mut self.mons { if m.open || m.peek || m.roll { m.dirty = true; } } }
         let mut rest = false;
-        for m in &mut self.mons { if m.dirty && !m.waiting { m.tick(&self.e); rest |= m.open && !m.waiting; } }
+        for m in &mut self.mons { if (m.dirty || m.slide) && !m.waiting { m.tick(&self.e); rest |= m.open && !m.waiting; } }
         // Pieces may have come to rest under a pointer that did not move.
         if rest && !self.mons.iter().any(|m| m.keyed) { self.hovered(); }
         self.e.timers.borrow().iter().map(|t| t.0).min().map(|t| t.saturating_duration_since(Instant::now()))
     }
     fn wallpaper(&mut self, i: usize) {
         let (m, e) = (&mut self.mons[i], &self.e);
+        (m.blew, m.air) = (None, vec![]);
         let want = e.scene() || !e.st["config"]["wallpaper"].as_str().unwrap_or("").is_empty();
         m.wall = want.then(|| Surf::new(&e.g, Id(m.id, Part::Wall, e.serial()), &m.out, None, false));
     }
@@ -920,7 +958,16 @@ impl Ui {
         let (m, e) = (&mut self.mons[i], &self.e);
         // The scale can arrive before the size does.
         let Some(w) = m.wall.as_mut().filter(|w| w.ready) else { return };
-        if e.scene() { let (x, y) = (w.w as f64, w.h as f64); w.paint(&e.g, m.scale, true, None, |cr| { crate::scene::draw(cr, e.face(), x, y); }); return; }
+        if e.scene() {
+            let (x, y) = (w.w as f64, w.h as f64);
+            // They have to be there before the wallpaper is sent, and their size follows from its size.
+            m.air = (0..crate::scene::bits(e.face())).filter_map(|n| { let ([_, _, a, b], _) = crate::scene::room(e.face(), n, (m.w, m.h), m.wind)?; Surf::part(&e.g, Id(m.id, Part::Air, e.serial()), w, a, b) }).collect();
+            m.blew = None;
+            Self::air(m, e);
+            let Some(w) = m.wall.as_mut() else { return };
+            w.paint(&e.g, m.scale, true, None, |cr| { crate::scene::draw(cr, e.face(), x, y); });
+            return self.calm(i);
+        }
         let src = e.st["config"]["wallpaper"].as_str().unwrap_or("").replacen('~', &std::env::var("HOME").unwrap_or_default(), if e.st["config"]["wallpaper"].as_str().is_some_and(|s| s.starts_with("~/")) { 1 } else { 0 });
         let size = format!("{}x{}", (w.w as f64 * m.scale).ceil(), (w.h as f64 * m.scale).ceil());
         let stamp = std::fs::metadata(&src).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
@@ -1146,7 +1193,7 @@ impl Dispatch<wl_buffer::WlBuffer, Arc<AtomicBool>> for Ui {
     fn event(s: &mut Self, _: &wl_buffer::WlBuffer, _: wl_buffer::Event, f: &Arc<AtomicBool>, _: &Connection, _: &QueueHandle<Self>) {
         f.store(true, Ordering::Release);
         // The compositor has its own copy of the wallpaper now, and ours is 8 MB on a normal screen.
-        for m in &mut s.mons { if let Some(w) = &mut m.wall { w.trim() } }
+        for m in &mut s.mons { if let Some(w) = &mut m.wall { w.trim() } for (n, a) in m.air.iter_mut().enumerate() { if m.blew.is_none() || crate::scene::stiff(n) { a.trim() } } }
     }
 }
 impl Dispatch<cap::ZwlrScreencopyFrameV1, u32> for Ui {
@@ -1247,7 +1294,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Ui {
                         }
                     }
                     Part::Lock => if down && s.mons.iter().any(|m| m.open) { s.leave() },
-                    Part::Wall => {}
+                    Part::Wall | Part::Air => {}
                 }
             }
             Axis { axis: WEnum::Value(wl_pointer::Axis::VerticalScroll), value, .. } => {
@@ -1331,6 +1378,8 @@ impl Dispatch<wl_surface::WlSurface, Id> for Ui { fn event(_: &mut Self, _: &wl_
 delegate_noop!(Ui: ignore wl_shm::WlShm);
 delegate_noop!(Ui: wl_compositor::WlCompositor);
 delegate_noop!(Ui: wl_region::WlRegion);
+delegate_noop!(Ui: wl_subcompositor::WlSubcompositor);
+delegate_noop!(Ui: wl_subsurface::WlSubsurface);
 delegate_noop!(Ui: wl_shm_pool::WlShmPool);
 delegate_noop!(Ui: ZwlrLayerShellV1);
 delegate_noop!(Ui: WpViewporter);
@@ -1390,7 +1439,7 @@ pub fn run() -> Res<()> {
     let qh = queue.handle();
     macro_rules! bind { ($v:expr) => { globals.bind(&qh, 1..=$v, ()) } }
     let wake = Wake::new()?;
-    let g = Tools { qh: qh.clone(), comp: globals.bind(&qh, 4..=6, ())?, shm: bind!(1)?, shell: bind!(4)?, view: bind!(1)?, frac: bind!(1).ok() };
+    let g = Tools { qh: qh.clone(), comp: globals.bind(&qh, 4..=6, ())?, shm: bind!(1)?, shell: bind!(4)?, view: bind!(1)?, sub: bind!(1).ok(), frac: bind!(1).ok() };
     let seat: wl_seat::WlSeat = globals.bind(&qh, 4..=7, ())?;
     let ime = bind!(1).ok().map(|m: ZwpTextInputManagerV3| m.get_text_input(&seat, &qh, ()));
     let config = crate::config::defaults();

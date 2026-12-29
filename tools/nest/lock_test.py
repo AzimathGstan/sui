@@ -44,5 +44,5 @@ r=lock('--now true');ok('without the slide the workspace stays',locked() and ws(
 g=open(T+'/rst/sui/actions.log').read() if os.path.exists(T+'/rst/sui/actions.log') else sh(f'cat {T}/rst/*/actions.log {T}/rst/actions.log');ok('no password is written down',not any(p in g+open(T+'/rig.log').read() for p in('horse','wrong','blocked')),'')
 # another program holds the lock
 ok('the other lock program was never needed',not os.path.exists(T+'/other.log'))
-time.sleep(1.2);ok('one of each running, no guard left',len(sh(f'pgrep -f "{T}/sui-t (daemon|ui)"').split())==2,sh(f'pgrep -af "{T}/sui-t"'))
+time.sleep(1.2);ok('one of each running, no guard left',wait(lambda:len(sh(f'pgrep -f "{T}/sui-t (daemon|ui)"').split())==2,2),sh(f'pgrep -af "{T}/sui-t"'))
 [p.terminate() for p in w];print(f'{sum(R)}/{len(R)}')

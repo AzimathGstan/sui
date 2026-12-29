@@ -23,7 +23,8 @@ pub const X: usize = 0; pub const Y: usize = 1; const R: usize = 2; const AX: us
 const BX: usize = 7; const BY: usize = 8; const BW: usize = 9; const BH: usize = 10; const TY: usize = 11; const TS: usize = 12; pub const B: usize = 13;
 const P1: usize = 14; const P2: usize = 15; const P3: usize = 16; const P4: usize = 17; const M: usize = 18; const P5: usize = 19; const D: usize = 20; const W: usize = 21; const TIP: usize = 22; pub const G: usize = 23; const PROP: usize = 24; const N: usize = 27;
 const SHAKE: f64 = 0.45;
-const NAP: f64 = 2.8;
+/// The z of a sleeper: how long one lives, how long after the one before it comes, and how long until the next three.
+const ZZZ: (f64, f64, f64) = (2.9, 1.0, 5.6);
 /// Distance from the screen edge to the middle of a dot at rest there.
 pub const EDGE: f64 = 36.0;
 /// The surface around a resting dot. Only the middle is ever painted. The rest is there for dragging: Hyprland lets go of a
@@ -34,6 +35,7 @@ const SPOT: i32 = 52;
 const REACH: f64 = 470.0;
 /// The workspace wheel is much smaller than the open fan, and so is its surface.
 const WHEEL: f64 = 150.0;
+const LARGE: f64 = 230.0;
 const SPAN: f64 = 40.0;
 const DEG: f64 = PI / 180.0;
 const INNER: [(&str, f64); 4] = [("wifi", -40.5), ("bt", -13.5), ("vol", 13.5), ("bell", 40.5)];
@@ -51,7 +53,7 @@ const TURN: f64 = 360.0 / 14.0;
 const GAP: f64 = 0.24;
 fn outer(i: f64) -> f64 { (i - 4.5) * 10.4 }
 
-pub struct Piece { pub id: String, pub look: Look, pub sprite: Option<Sprite>, key: (Option<usize>, u32, u32), pub live: bool, side: f64, pub s: [Spring; 4], wait: f64, new: bool, /// Its place in a list, and where it goes when the list turns it away.
+pub struct Piece { pub id: String, pub look: Look, pub sprite: Option<Sprite>, key: (Option<usize>, u32, u32, bool), pub live: bool, side: f64, pub s: [Spring; 4], wait: f64, new: bool, /// Its place in a list, and where it goes when the list turns it away.
     idx: usize, out: Option<[f64; 3]> }
 
 /// `Net`, `Blue` and `Msg` are fans of their own: networks, devices, messages. `One` is a whole message, `Pass` asks for a password,
@@ -68,7 +70,10 @@ pub enum Hover { None, Dot, Ring(usize), Space(usize), Day(i64), Dial, Piece(Str
 
 pub struct Mon {
     pub id: u32, pub out: WlOutput, pub name: String, pub w: f64, pub h: f64, pub scale: f64,
-    pub dot: Option<Surf>, pub fan: Option<Surf>, pub catch: Option<Surf>, pub wall: Option<Surf>, pub lock: Option<Surf>, pub org: (f64, f64),
+    pub dot: Option<Surf>, pub fan: Option<Surf>, pub catch: Option<Surf>, pub wall: Option<Surf>, pub lock: Option<Surf>, /// What moves in the scene, the wind there, when it last blew, and whether nobody has been here for long.
+    pub air: Vec<Surf>, pub wind: crate::scene::Wind, pub blew: Option<Instant>, pub still: bool, /// The blade whose long lines move, and since when it is the chosen one.
+    read: (String, Instant), /// Only the lines on that blade have to move on.
+    pub slide: bool, pub org: (f64, f64),
     pub s: [Spring; N], om: f64, pub open: bool, pub mode: Mode, pub flash: String, pub sig: String, pub look: (f64, f64), pub wide: f64,
     pub roll: bool, pub turn: f64, pub peek: bool, pub at: (f64, f64), pub home: (f64, f64), /// On an empty screen the dot is large and has a place of its own: whether it is there, whether it is large, and where the person put it.
     pub perch: bool, pub sit: bool, pub seat: Option<(f64, f64)>, mid: f64, dir: f64, g: f64,
@@ -82,7 +87,7 @@ pub struct Mon {
     pub tick: bool, pub first: Option<String>, /// What was wrong with that.
     pub oops: &'static str, /// How long the dot still shakes its head, in seconds.
     shake: f64, /// For how long it has been asleep, up to the moment when all three z are out.
-    nap: f64, sleepy: bool, /// Which way a list faces and how large it is, for as long as it is out. `spun` is how far it was just turned.
+    nap: Option<Instant>, woke: Option<Instant>, zs: Option<(Surf, f64)>, sleepy: bool, /// Which way a list faces and how large it is, for as long as it is out. `spun` is how far it was just turned.
     hold: Option<((Mode, usize, i32, i32), (f64, f64))>, spun: i64, /// Where in the track the knob is being dragged, from 0 to 1.
     pub seek: Option<f64>,
     /// The resting cat without its eyes, and what it was drawn for: side of the tail, avatar, theme, then scale, place and battery, and what it holds.
@@ -93,8 +98,8 @@ pub struct Mon {
 
 impl Mon {
     pub fn new(id: u32, out: WlOutput) -> Self {
-        Mon { id, out, name: String::new(), w: 0.0, h: 0.0, scale: 1.0, dot: None, fan: None, catch: None, wall: None, lock: None, org: (0.0, 0.0), s: [Spring::default(); N], om: 18.0, open: false, mode: Fan, flash: String::new(), sig: String::new(),
-            look: (0.0, 0.0), wide: 0.0, roll: false, turn: 0.0, peek: false, at: (1.0, 1.0), home: (1.0, 1.0), perch: false, sit: false, seat: None, hint: None, tick: false, first: None, oops: "", shake: 0.0, nap: 0.0, sleepy: false, hold: None, spun: 0, mid: -0.75 * PI, dir: 1.0, g: 1.0, q: String::new(), cur: 0, pre: String::new(), sel: 0, hits: vec![], talk: vec![], list: vec![], prompt: String::new(), mid_at: 0, mid_id: String::new(), lit: false, step_by: 0, who: String::new(), one: 0, day: 0, tones: 0, away: false, keyed: false, seek: None,
+        Mon { id, out, name: String::new(), w: 0.0, h: 0.0, scale: 1.0, dot: None, fan: None, catch: None, wall: None, lock: None, air: vec![], wind: Default::default(), blew: None, still: false, read: (String::new(), Instant::now()), slide: false, org: (0.0, 0.0), s: [Spring::default(); N], om: 18.0, open: false, mode: Fan, flash: String::new(), sig: String::new(),
+            look: (0.0, 0.0), wide: 0.0, roll: false, turn: 0.0, peek: false, at: (1.0, 1.0), home: (1.0, 1.0), perch: false, sit: false, seat: None, hint: None, tick: false, first: None, oops: "", shake: 0.0, nap: None, woke: None, zs: None, sleepy: false, hold: None, spun: 0, mid: -0.75 * PI, dir: 1.0, g: 1.0, q: String::new(), cur: 0, pre: String::new(), sel: 0, hits: vec![], talk: vec![], list: vec![], prompt: String::new(), mid_at: 0, mid_id: String::new(), lit: false, step_by: 0, who: String::new(), one: 0, day: 0, tones: 0, away: false, keyed: false, seek: None,
             coat: Default::default(), pieces: vec![], desk: Value::Null, full: false, hover: Hover::None, over: false, drag: false, held: false, dial: false, dirty: false, waiting: false, run: false, last: Instant::now(), posted: (i32::MIN, 0), drawn: (vec![], String::new(), 0), scan: None, moved: None, frames: 0, cost: 0.0 }
     }
     pub fn centre(&self, p: (f64, f64)) -> (f64, f64) { let m = if self.full && !self.open { 17.0 } else { EDGE }; (m + p.0 * (self.w - 2.0 * m), m + p.1 * (self.h - 2.0 * m)) }
@@ -162,6 +167,7 @@ impl Mon {
     pub fn aim(&mut self, e: &Env, om: f64) {
         if om > 0.0 { self.om = om; }
         self.sleepy = e.asleep && !self.open && !self.peek && !self.full;
+        if self.sleepy && !self.still && self.nap.is_none() { self.nap = Some(Instant::now()); e.later(self.id, 300, T::Snore); }
         let small = self.full && !self.open;
         let large = self.sit && !self.open && !self.peek && !self.roll && !self.full;
         if large && !self.drag { self.at = self.seat_at(e); }
@@ -429,7 +435,7 @@ impl Mon {
         } }
         let mut old = std::mem::take(&mut self.pieces);
         for (id, mut look) in l {
-            let mut p = match old.iter().position(|p| p.id == id) { Some(i) => old.remove(i), None => Piece { id, look: look.clone(), sprite: None, key: (None, 0, 0), live: true, side: -1.0, s: Default::default(), wait: 0.0, new: true, idx: 0, out: None } };
+            let mut p = match old.iter().position(|p| p.id == id) { Some(i) => old.remove(i), None => Piece { id, look: look.clone(), sprite: None, key: (None, 0, 0, false), live: true, side: -1.0, s: Default::default(), wait: 0.0, new: true, idx: 0, out: None } };
             look.tail = p.look.tail;
             if p.look != look { p.look = look; p.sprite = None; }
             // A piece that was folding away and is wanted again turns around where it is.
@@ -464,12 +470,15 @@ impl Mon {
         all.truncate(show);
         all
     }
-    /// How many blades of a list are out: five in a corner, seven at an edge.
+    /// How many blades of a list are out: seven at an edge, five in a corner and near one, where seven would only fit when small.
     fn room(&self) -> usize {
         let (cx, cy) = self.centre(self.at);
-        let edge = |c: f64, w: f64| c < 168.0 || c > w - 168.0;
-        if edge(cx, self.w) && edge(cy, self.h) { 5 } else { 7 }
+        let near = |far: f64| (cx < far || cx > self.w - far, cy < far || cy > self.h - far);
+        let ((x, y), (wx, wy)) = (near(168.0), near(300.0));
+        if x && wy || y && wx { 5 } else { 7 }
     }
+    /// The size of the row of small buttons. In a list it stays as large as the blades leave room for, or a cat would lie on it.
+    fn hub(&self) -> f64 { if self.sub() && self.s[P3].t == 0.0 { self.g.max(((138.0 * self.g - 4.0) / 104.0).min(0.92)) } else { self.g } }
     /// The calendar: the month between two arrows, and a card for the chosen day. The days themselves are the ring.
     fn days(&self) -> Vec<(String, Look)> {
         const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -596,22 +605,54 @@ impl Mon {
         l
     }
     fn sprite(&mut self, i: usize, e: &Env) {
+        let runs = self.read.0 == self.pieces[i].id && self.pass(&self.pieces[i]).is_some();
         let p = &mut self.pieces[i];
         let hover = match &self.hover { Hover::Piece(id, n) if *id == p.id => Some(*n), _ => None };
         let turned = p.look.shape == Shape::Pill && !(self.mode == Peek && p.look.items[0].kind == Kind::Note);
         let mut ic = e.icons.borrow_mut();
         // With the keyboard the blade gets a frame too, because there is no pointer to show the way.
         let framed = self.keyed && hover.is_some();
-        let key = (hover, e.theme.age * 2 + framed as u32, ic.age);
-        if p.sprite.is_none() || p.key != key { p.sprite = sprite(&if framed { Look { lit: true, ..p.look.clone() } } else { p.look.clone() }, &e.theme, &mut ic, hover, self.scale * if turned { 2.0 } else { 1.0 }); p.key = key; }
+        let key = (hover, e.theme.age * 2 + framed as u32, ic.age, runs);
+        if p.sprite.is_none() || p.key != key { p.sprite = sprite(&if framed { Look { lit: true, ..p.look.clone() } } else { p.look.clone() }, &e.theme, &mut ic, hover, self.scale * if turned { 2.0 } else { 1.0 }, runs); p.key = key; }
+    }
+    /// The blade to read: the one under the pointer, or the chosen one in the middle of a list.
+    fn facing(&self) -> Option<&Piece> {
+        if !self.open { return None; }
+        let mid = self.pieces.iter().filter(|p| p.live).count().saturating_sub(1) / 2;
+        let p = match &self.hover { Hover::Piece(id, _) => self.pieces.iter().find(|p| p.live && p.id == *id), _ => self.pieces.iter().find(|p| self.sub() && p.live && p.idx == mid) };
+        p.filter(|p| p.look.shape == Shape::Pill)
+    }
+    /// The part of the fan's surface that a blade covers, turned as it is.
+    fn bounds(&self, p: &Piece) -> Option<[f64; 4]> {
+        let (s, k, (sin, cos)) = (p.sprite.as_ref()?, (0.35 + 0.65 * p.s[3].c) * self.g, (p.s[2].c * DEG).sin_cos());
+        let left = if p.side < 0.0 { -s.w } else { 0.0 };
+        let all = [(left, -0.5), (left + s.w, -0.5), (left, 0.5), (left + s.w, 0.5)].map(|(x, y)| { let (x, y) = (x * k, y * s.h * k); (p.s[0].c - self.org.0 + x * cos - y * sin, p.s[1].c - self.org.1 + x * sin + y * cos) });
+        let (l, u) = all.iter().fold((f64::MAX, f64::MAX), |m, v| (m.0.min(v.0), m.1.min(v.1)));
+        let (r, d) = all.iter().fold((f64::MIN, f64::MIN), |m, v| (m.0.max(v.0), m.1.max(v.1)));
+        Some([l - 2.0, u - 2.0, r - l + 4.0, d - u + 4.0])
+    }
+    /// Where the long lines of a blade are: how far they have moved, and when the next picture is due. They pass by twice and then rest.
+    fn pass(&self, p: &Piece) -> Option<(f64, u64)> {
+        let (over, t) = (p.sprite.as_ref()?.over, self.read.1.elapsed().as_secs_f64() - 0.9);
+        let go = over / 60.0;
+        let round = go + 1.4 + 0.4 + 1.6;
+        if over < 1.0 || t < 0.0 || t > 2.0 * round - 1.6 { return None; }
+        let (u, ms) = (t % round, |s: f64| (s * 1000.0) as u64 + 5);
+        Some(if u < go { (u * 60.0, 33) } else if u < go + 1.4 { (over, ms(go + 1.4 - u)) } else if u < round - 1.6 { let q = (round - 1.6 - u) / 0.4; (over * q * q * (3.0 - 2.0 * q), 33) } else { (0.0, ms(round - u)) })
+    }
+    /// Follows what is chosen, and says when to draw again for it.
+    fn reading(&mut self) -> Option<u64> {
+        let id = self.facing().map(|p| p.id.clone()).unwrap_or_default();
+        if id != self.read.0 { self.read = (id, Instant::now()); }
+        let p = self.facing().filter(|p| p.sprite.as_ref().is_some_and(|s| s.over >= 1.0))?;
+        let t = self.read.1.elapsed().as_millis() as u64;
+        // One more picture at the end puts the dots back.
+        if t < 900 { Some(905 - t) } else { self.pass(p).map(|x| x.1).or(p.key.3.then_some(5)) }
     }
 
     fn step(&mut self, dt: f64) -> bool {
         let mut busy = self.shake > 0.0;
         self.shake = (self.shake - dt).max(0.0);
-        let nap = if self.sleepy { (self.nap + dt).min(NAP) } else { (self.nap - 8.0 * dt).max(0.0) };
-        busy |= nap != self.nap;
-        self.nap = nap;
         // The tip of the tail follows the rest of it, a little late and a little too far.
         self.s[TIP].t = self.s[W].c;
         for k in 0..N { busy |= self.s[k].step(match k { B => 46.0, M => 13.0, D => 16.0, W => 11.0, TIP => 12.0, G => if self.s[G].t > 0.0 { 9.0 } else { 20.0 }, PROP.. => 16.0, _ => self.om }, match k { G => if self.s[G].t > 0.0 { 1.5 } else { 2.0 }, W => 0.45, TIP => 0.6, PROP.. => 1.1, _ => 2.0 }, dt, match k { B | PROP.. => 0.02, W | TIP => 0.04, G => 0.001, P1..=D => 0.002, _ => 0.05 }); }
@@ -627,15 +668,22 @@ impl Mon {
 
     /// One frame. Called when something changed or the compositor is ready for the next picture.
     pub fn tick(&mut self, e: &Env) {
-        self.dirty = false;
+        let slide = self.slide && !self.dirty;
+        (self.dirty, self.slide) = (false, false);
         if !self.dot.as_ref().is_some_and(|d| d.ready) { return; }
         let begin = Instant::now();
         let shown = self.open || self.peek || self.roll;
         if shown && self.fan.is_none() {
             let (cx, cy) = (self.s[X].c, self.s[Y].c);
-            let q = if self.open || self.peek || self.s[G].c > 0.02 { REACH } else { WHEEL };
-            let (x0, y0) = ((cx - q).max(0.0).floor(), (cy - q).max(0.0).floor());
-            let (x1, y1) = ((cx + q).min(self.w), (cy + q).min(self.h));
+            let full = self.open || self.peek;
+            // The large avatar on the wallpaper needs more room than the small one at the edge.
+            let q = if full { REACH } else if self.s[G].c > 0.02 { LARGE } else { WHEEL };
+            // It has to reach to where the dot is going as well, or the dot would leave it on the way and disappear.
+            // From the wallpaper that is its place at the edge, though it only hears so once the workspaces have stopped turning.
+            let (tx, ty) = if self.perch && !full { self.centre(self.home) } else { (self.s[X].t, self.s[Y].t) };
+            let k = if full { REACH } else { WHEEL };
+            let (x0, y0) = ((cx - q).min(tx - k).max(0.0).floor(), (cy - q).min(ty - k).max(0.0).floor());
+            let (x1, y1) = ((cx + q).max(tx + k).min(self.w), (cy + q).max(ty + k).min(self.h));
             self.org = (x0, y0);
             self.fan = Some(Surf::new(&e.g, Id(self.id, Part::Fan, e.serial()), &self.out, Some((x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32)), self.open && !e.locked));
             self.touch(e);
@@ -644,12 +692,20 @@ impl Mon {
         if self.fan.as_ref().is_some_and(|f| !f.ready) { return; }
         let dt = if self.run { (begin - self.last).as_secs_f64().min(0.034) } else { 0.016 };
         self.last = begin;
+        let next = self.reading();
         for i in 0..self.pieces.len() { if self.pieces[i].live { self.sprite(i, e); } }
+        if let Some(ms) = next { e.later(self.id, ms, T::Read); }
         let moving = self.step(dt);
         self.run = moving;
         let done = !shown && self.pieces.is_empty() && [P1, P2, P3, P4, P5].iter().all(|k| self.s[*k].c == 0.0);
         if let Some(mut f) = self.fan.take() {
             if !done {
+                if let Some(b) = self.facing().filter(|_| slide && !moving).and_then(|p| self.bounds(p)) {
+                    self.slide = !f.patch(&e.g, self.scale, b, |cr| self.draw_fan(cr, e));
+                    if self.slide { e.later(self.id, 16, T::Read); self.slide = false; }
+                    self.fan = Some(f);
+                    return self.count(begin);
+                }
                 let ok = f.paint(&e.g, self.scale, moving, None, |cr| { cr.translate(self.sway(), 0.0); self.draw_fan(cr, e) });
                 self.waiting = ok && moving;
                 self.dirty = !ok;
@@ -687,7 +743,7 @@ impl Mon {
         let moved = at != self.posted;
         if moved { d.shift(at.0, at.1); self.posted = at; }
         let tail = if e.cat() { [self.s[W].c, self.s[TIP].c, self.tail(), self.s[PROP].c, self.s[PROP + 1].c, self.s[PROP + 2].c] } else { [0.0; 6] }.map(|v| (v * 100.0).round() as i32);
-        let look = (self.s[R..=B].iter().map(|s| (s.c * 20.0).round() as i32).chain(tail).chain([(self.nap * 100.0) as i32, e.drain().unwrap_or(-1) as i32, (self.s[G].c * 2000.0).round() as i32]).collect::<Vec<_>>(), self.label(e), e.theme.age * 2 + self.red(e) as u32);
+        let look = (self.s[R..=B].iter().map(|s| (s.c * 20.0).round() as i32).chain(tail).chain([e.drain().unwrap_or(-1) as i32, (self.s[G].c * 2000.0).round() as i32]).collect::<Vec<_>>(), self.label(e), e.theme.age * 2 + self.red(e) as u32);
         let mut sent = true;
         if look != self.drawn {
             if !self.held { d.region(&e.g, &[self.spot_box(e)]); }
@@ -716,34 +772,54 @@ impl Mon {
         } }
         f.region(&e.g, &r);
     }
-
     /// Which side the cat's tail is on: the one facing into the screen. It swings over while the dot crosses the middle.
     pub fn tail(&self) -> f64 { ((self.w / 2.0 + 60.0 - self.s[X].c) / 30.0).clamp(-1.0, 1.0) }
     /// The cat moves its tail. The spring lets it swing out.
     pub fn wag(&mut self, e: &Env) { if e.cat() && !e.asleep { self.s[W].v = 8.0; self.dirty = true; } }
-    /// Three z rise from its head, one after another, and stay until it wakes up. They are drawn as lines, never as text that changes its size.
-    fn snore(&self, cr: &Context, e: &Env, cx: f64, cy: f64) {
-        if self.nap <= 0.0 { return; }
-        let (t, g, to) = (&e.theme, self.zoom(e), if self.tail() < 0.0 { -1.0 } else { 1.0 });
-        let at = match e.face() { "soft_cat" => [(39.0, -24.0), (45.0, -33.0), (39.0, -44.0)], f if f.contains("cat") => [(29.0, -24.0), (36.0, -33.0), (31.0, -44.0)], _ => [(22.0, -20.0), (29.5, -27.0), (25.0, -36.5)] };
-        let _ = cr.save();
-        cr.translate(cx, cy); cr.scale(g, g);
-        cr.set_line_cap(cairo::LineCap::Round); cr.set_line_join(cairo::LineJoin::Round);
-        for (n, (x, y)) in at.into_iter().enumerate() {
-            let p = ((self.nap - 0.3 - n as f64 * 0.7) / 1.1).clamp(0.0, 1.0);
-            if p == 0.0 { continue }
-            let up = 1.0 - (1.0 - p).powi(3);
-            let r = (1.9 + 0.75 * n as f64) * (0.5 + 0.5 * up);
-            let (x, y) = (to * (x + 2.0 * (up * PI).sin()), y + 9.0 * (1.0 - up));
-            for (w, c) in [(3.4, t.solid), (1.5, t.ink)] {
-                cr.new_path(); cr.move_to(x - r, y - r); cr.line_to(x + r, y - r); cr.line_to(x - r, y + r); cr.line_to(x + r, y + r);
-                cr.set_line_width(w); cr.set_source_rgba(c.0, c.1, c.2, p); let _ = cr.stroke();
-            }
+    /// The z of a sleeper rise, sway a little and fade away, three at a time. They have a small surface of their own, so the avatar is not drawn again for them.
+    pub fn snore(&mut self, e: &Env) {
+        let Some(began) = self.nap else { return };
+        let t = began.elapsed().as_secs_f64();
+        if self.sleepy { self.woke = None; } else if self.woke.is_none() { self.woke = Some(Instant::now()); }
+        // Somebody woke it: what is still in the air goes quickly.
+        let left = self.woke.map_or(1.0, |w| 1.0 - w.elapsed().as_secs_f64() / 0.25);
+        let (life, gap, round) = ZZZ;
+        let u = t % round;
+        // After a while nobody is looking any more. The last ones still fade.
+        if left <= 0.0 || self.still && u > life + 2.0 * gap || self.dot.is_none() { (self.nap, self.woke, self.zs) = (None, None, None); if let Some(d) = &self.dot { d.wl.commit(); } return; }
+        if u > life + 2.0 * gap && self.sleepy { return e.later(self.id, ((round - u) * 1000.0) as u64 + 5, T::Snore); }
+        let (g, to) = (self.zoom(e), if self.tail() < 0.0 { -1.0 } else { 1.0 });
+        let (x0, y0) = match e.face() { "soft_cat" => (37.0, -22.0), f if f.contains("cat") => (28.0, -22.0), _ => (21.0, -18.0) };
+        // Room for the whole way up.
+        let (wide, tall) = (22.0, 40.0);
+        if self.zs.as_ref().is_none_or(|z| z.1 != g) {
+            self.zs = self.dot.as_ref().and_then(|d| Surf::part(&e.g, Id(self.id, Part::Air, e.serial()), d, (wide * g).ceil() as i32, (tall * g).ceil() as i32)).map(|s| (s, g));
         }
-        let _ = cr.restore();
+        let (dark, light) = (e.theme.solid, e.theme.ink);
+        let (Some((s, _)), Some(d)) = (&mut self.zs, &self.dot) else { return };
+        s.paint(&e.g, self.scale, false, None, |cr| {
+            cr.scale(g, g); cr.translate(wide / 2.0, tall - 7.0);
+            cr.set_line_cap(cairo::LineCap::Round); cr.set_line_join(cairo::LineJoin::Round);
+            for n in 0..3 {
+                let p = (u - n as f64 * gap) / life;
+                if !(0.0..1.0).contains(&p) { continue }
+                let (r, a) = (1.7 + 1.9 * p, left * (p / 0.15).min(1.0) * ((1.0 - p) / 0.5).min(1.0));
+                let (x, y) = (to * 3.6 * (p * 1.5 * PI).sin(), -27.0 * (1.0 - (1.0 - p).powf(1.1)));
+                // Both strokes fade as one, or the dark one would shine through.
+                cr.push_group();
+                for (w, c) in [(3.4, dark), (1.5, light)] {
+                    cr.new_path(); cr.move_to(x - r, y - r); cr.line_to(x + r, y - r); cr.line_to(x - r, y + r); cr.line_to(x + r, y + r);
+                    cr.set_line_width(w); ink(cr, c); let _ = cr.stroke();
+                }
+                if cr.pop_group_to_source().is_ok() { let _ = cr.paint_with_alpha(a); }
+            }
+        });
+        let c = BOX as f64 / 2.0;
+        s.shift((c + (to * x0 - wide / 2.0) * g).round() as i32, (c + (y0 - tall + 7.0) * g).round() as i32);
+        d.wl.commit();
+        e.later(self.id, 50, T::Snore);
     }
     fn draw_dot(&self, cr: &Context, e: &Env, cx: f64, cy: f64) {
-        self.snore(cr, e, cx, cy);
         let (s, t) = (|k: usize| self.s[k].c, &e.theme);
         // While the computer runs on its battery, a coloured edge shows how that is doing.
         let shine = e.drain().filter(|_| s(R) > 20.0).map(|n| charge(t, n as f64));
@@ -876,8 +952,8 @@ impl Mon {
             }
         }
         // Status: the narrow arc. Its background is the battery, filled from the side of the Wi-Fi.
-        let p = s(P1);
-        band(82.0, INNER[0].1, INNER[3].1, 44.0, p);
+        let (p, g) = (s(P1), self.hub());
+        band(82.0 * g / self.g, INNER[0].1, INNER[3].1, 44.0 * g / self.g, p);
         let mut row = |full: bool| if p > 0.1 {
             let k = g * p.min(1.1);
             for (i, (n, d)) in INNER.iter().enumerate() {
@@ -1025,7 +1101,21 @@ impl Mon {
             cr.scale(k, k);
             cr.translate(if p.side < 0.0 { -sp.w } else { 0.0 } - PAD, -sp.h / 2.0 - PAD);
             cr.scale(1.0 / sp.k, 1.0 / sp.k);
-            if cr.set_source_surface(&sp.img, 0.0, 0.0).is_ok() { let _ = cr.paint_with_alpha((o * 1.4 - 0.1).clamp(0.0, 1.0)); }
+            let o = (o * 1.4 - 0.1).clamp(0.0, 1.0);
+            if cr.set_source_surface(&sp.img, 0.0, 0.0).is_ok() { let _ = cr.paint_with_alpha(o); }
+            let far = if sp.runs.is_empty() { 0.0 } else { self.pass(p).map_or(0.0, |x| x.0) };
+            for r in &sp.runs {
+                let ([x, y, w, h], far) = (r.at.map(|v| v * sp.k), far.min(r.over));
+                let (x, y) = (x + PAD * sp.k, y + PAD * sp.k);
+                // Soft at an end where there is more.
+                let (g, soft) = (cairo::LinearGradient::new(x, 0.0, x + w, 0.0), 12.0 * sp.k / w);
+                g.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, o * (1.0 - far / 8.0).max(0.0)); g.add_color_stop_rgba(soft, 0.0, 0.0, 0.0, o);
+                g.add_color_stop_rgba(1.0 - soft, 0.0, 0.0, 0.0, o); g.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, o * (1.0 - (r.over - far) / 8.0).max(0.0));
+                let _ = cr.save();
+                cr.rectangle(x, y, w, h); cr.clip();
+                if cr.set_source_surface(&r.img, x - far * sp.k, y).is_ok() { let _ = cr.mask(&g); }
+                let _ = cr.restore();
+            }
             let _ = cr.restore();
         }
         for (c, _, _, x, y) in self.hints() {
@@ -1044,7 +1134,7 @@ impl Mon {
         if r < 28.0 { return (Hover::Dot, Some((":dot".into(), Value::Null))); }
         if self.open && self.s[P3].t > 0.0 && (r - 130.0 * self.g).abs() < 26.0 && self.angle(x, y).abs() < SPAN + 9.0 { return (Hover::Dial, None); }
         let near = |d: f64, q: f64, m: f64| { let (px, py) = self.spot(d, q * self.g, 1.0); (px + self.org.0 - x).hypot(py + self.org.1 - y) < m * self.g };
-        if self.open && !self.card() { for (i, (n, d)) in INNER.iter().enumerate() { if near(*d, 82.0, 20.0) { return (Hover::Ring(i), Some((format!(":{n}"), Value::Null))); } } }
+        if self.open && !self.card() { for (i, (n, d)) in INNER.iter().enumerate() { if near(*d, 82.0 * self.hub() / self.g, 20.0) { return (Hover::Ring(i), Some((format!(":{n}"), Value::Null))); } } }
         if self.open && self.mode == Fan { for i in 0..10 { if near(outer(i as f64), WIDE, 12.6) { return (Hover::Space(i), Some((":space".into(), json!(i)))); } } }
         if self.round() && self.tones > 0 && r < RING + 26.0 {
             let on = (0..self.tones as i64).find(|n| { let (px, py) = self.cell(*n as f64 - self.s[D].c, 1.0); (px - x).hypot(py - y) < 25.0 });
@@ -1104,7 +1194,7 @@ impl Mon {
             } }
         }
         if self.mode == Fan { for i in 0..10 { let (x, y) = on(outer(i as f64), WIDE); l.push((Hover::Space(i), (":space".into(), json!(i)), x, y)); } }
-        if !self.card() { for (i, (n, d)) in INNER.iter().enumerate() { let (x, y) = on(*d, 82.0); l.push((Hover::Ring(i), (format!(":{n}"), Value::Null), x, y)); } }
+        if !self.card() { for (i, (n, d)) in INNER.iter().enumerate() { let (x, y) = on(*d, 82.0 * self.hub() / self.g); l.push((Hover::Ring(i), (format!(":{n}"), Value::Null), x, y)); } }
         l
     }
     /// What Enter does to the thing chosen with the keyboard.
