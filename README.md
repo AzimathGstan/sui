@@ -109,6 +109,12 @@ Everyday things, like changing the volume or opening a program, just happen. Clo
 
 Know the limits. Agents can read window titles and messages without asking, but never password prompts, nor what sui asks you about other agents. And the questions only hold back an agent that uses `sui mcp`: one that may also run any command on your computer can go around them.
 
+## Asking the cat
+
+This is an experiment, and only on the branch `nightly-llm`. If you have [Claude Code](https://claude.com/claude-code) and are signed in, type a question at the dot and press Enter. Anything that is not a program or a command goes to Claude Haiku, and the avatar answers in a sentence or two, after about a second. Web search is one line below.
+
+It can only talk. It has no tools, sees neither your screen nor your files, and its process ends with each answer (about 155 MB for two seconds, then nothing). sui writes nothing of it down, but what you type goes to Anthropic and counts toward your plan. `"chat": ""` in the settings switches it off.
+
 ## Locking
 
 `sui call system.lock`, or Lock in the power menu. The windows slide away as if you changed the workspace, and the avatar is your clock. Start typing your password, or tap Super. After ten seconds without anybody the avatar falls asleep.
@@ -134,6 +140,7 @@ One file, `~/.config/sui/config.json`. It is checked before it is used, and chan
   "face": "cat",
   "wallpaper": "~/Pictures/dunes.png",
   "avatar_theme": false,
+  "chat": "claude-haiku-5-5",
   "colors": { "accent": "#fac446" }
 }
 ```

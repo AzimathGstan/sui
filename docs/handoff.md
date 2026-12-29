@@ -39,7 +39,8 @@ Built last, asked for by the user on 2026-12-28 and running on their first compu
 21. The z of a sleeping avatar rise and fade in a loop (`Mon::snore`, `zzz_test`).
 22. On a wide monitor the dot vanished on its way from the wallpaper back to the edge, because the surface of the workspace fan ended before its home place. The surface now covers that too (`back_test`, which needs `numpy`, `ffmpeg` and `wf-recorder`).
 23. Two reports from the public issue list (2026-12-29), both true and fixed. Agents could read an open password prompt through `get_state` (not the password): `PRIVATE` in `src/daemon.rs` now keeps `unlock` and `asks` from them, while scripts still see both. Approval questions showed raw ids: `wish` and `look_up` find the names, checked by `agent_test`.
-24. Which local agent could answer at the dot (measured on 2026-12-29, one short question, first word and peak memory): Claude Haiku 5.5 started with `--safe-mode`, no tools and a prompt of its own 1.3 s and 160 MB; the same with a normal start 1.8 s and 850 MB; Codex gpt-6-luna without extras 3.0 s and 155 MB; agy with Gemini Helium 3.3 s and 355 MB; opencode 5.1 s and 400 MB. Recommended: the first, started for each question. The user has not decided yet, and nothing is built.
+24. Which local agent could answer at the dot (measured on 2026-12-29, one short question, first word and peak memory): Claude Haiku 5.5 started with `--safe-mode`, no tools and a prompt of its own 1.3 s and 160 MB; the same with a normal start 1.8 s and 850 MB; Codex gpt-6-luna without extras 3.0 s and 155 MB; agy with Gemini Helium 3.3 s and 355 MB; opencode 5.1 s and 400 MB. Recommended: the first, started for each question. The user chose it the same day: built on the branch `nightly-llm`, see "The cat answers" in `docs/design.md`.
+25. Chinese was drawn with a bitmap font when the language of the system is `C`, because nothing told fontconfig which of the installed fonts to prefer. The default font list now names some.
 
 Before that, on 2026-12-26: the cats react (microphone, camera, and the headphones we added), the battery is the background of the Wi-Fi row with a coloured edge on the avatar, and the dot goes to the right side first.
 
@@ -135,7 +136,7 @@ bash nest_down.sh               # at the end
 
 | Suite | Needs |
 |---|---|
-| `bat_test` (over a minute), `fan_test`, `cal_test`, `face_test`, `react_test`, `wall_test`, `pick_test`, `agent_test`, `radio_test`, `share_test`, `ui_test`, `win_test`, `nine_test`, `nine2_test`, `drag_test`, `clock_test` (a minute), `sound_test`, `left_test` | `. ./up.sh` |
+| `bat_test` (over a minute), `fan_test`, `cal_test`, `face_test`, `react_test`, `wall_test`, `pick_test`, `agent_test`, `chat_test`, `radio_test`, `share_test`, `ui_test`, `win_test`, `nine_test`, `nine2_test`, `drag_test`, `clock_test` (a minute), `sound_test`, `left_test` | `. ./up.sh` |
 | `note_test` | `. ./up.sh note` |
 | `pol_test` (over a minute) | `touch pol.held` before `. ./up.sh`, `rm pol.held` after it |
 | `daemon_test` | `. ./up.sh`, then `DBUS_SYSTEM_BUS_ADDRESS=unix:path=$T/sys.sock dbus-run-session -- python3 daemon_test.py`, so that it never talks to the real system bus |

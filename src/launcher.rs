@@ -39,7 +39,8 @@ pub fn sum(q: &str) -> Option<String> {
     (p.1 == t.len() && v.is_finite()).then(|| { let s = format!("{v:.6}"); let s = s.trim_end_matches('0').trim_end_matches('.'); if s == "-0" { "0".into() } else { s.into() } })
 }
 
-pub fn hits(q: &str, apps: &[App], st: &serde_json::Map<String, Value>) -> Vec<Hit> {
+/// `talking` means that the last thing said was to the cat, so the next one may be too.
+pub fn hits(q: &str, apps: &[App], st: &serde_json::Map<String, Value>, talking: bool) -> Vec<Hit> {
     let low = q.trim().to_lowercase();
     let typed: Vec<&str> = low.split_whitespace().collect();
     if typed.is_empty() { return vec![]; }
@@ -83,6 +84,12 @@ pub fn hits(q: &str, apps: &[App], st: &serde_json::Map<String, Value>) -> Vec<H
     all.sort_by_key(|h| h.0);
     let mut out: Vec<Hit> = all.into_iter().map(|h| h.1).take(3).collect();
     if out.is_empty() { out.push(Hit { icon: "@search".into(), ask: format!("Search the web for “{}”?", q.trim()), done: "Looking it up.".into(), act: "web.search".into(), args: json!({ "query": q.trim() }), closes: true }); }
+    if st.get("chat") == Some(&Value::Bool(true)) {
+        let cat = st.get("config").and_then(|c| crate::cat::Kind::of(c["face"].as_str()?)).is_some();
+        let ask = Hit { icon: if cat { "@cat" } else { "@app" }.into(), ask: if cat { "Ask the cat (Claude)?" } else { "Ask Claude?" }.into(), done: String::new(), act: ":ask".into(), args: Value::Null, closes: false };
+        // What matches nothing is for the cat, and so is a question. Otherwise it is only offered.
+        if out[0].act == "web.search" || q.trim_end().ends_with(['?', '？']) { out.insert(0, ask) } else if typed.len() > 1 || talking { out.push(ask) }
+    }
     out
 }
 
@@ -98,14 +105,18 @@ mod tests {
     fn finds_things() {
         let app = |n: &str, w: &str| App { id: n.to_lowercase(), name: n.into(), words: w.into(), ..Default::default() };
         let (apps, st) = (vec![app("Firefox", "web browser"), app("Files", "folder"), app("Volume Control", "")], Default::default());
-        assert_eq!(hits("fire", &apps, &st)[0].args["id"], "firefox");
-        assert_eq!(hits("browser", &apps, &st)[0].args["id"], "firefox");
+        assert_eq!(hits("fire", &apps, &st, false)[0].args["id"], "firefox");
+        assert_eq!(hits("browser", &apps, &st, false)[0].args["id"], "firefox");
         let more = vec![app("Shutter", ""), app("kitty", "terminal emulator")];
-        assert_eq!(hits("ter", &more, &st)[0].args["id"], "kitty");
-        assert_eq!(hits("volume 65", &apps, &st)[0].args["level"], 65);
-        assert_eq!(hits("vol", &apps, &st)[0].act, ":vol");
-        assert_eq!(hits("workspace 3", &apps, &st)[0].args["number"], 3);
-        assert_eq!(hits("zzz é", &apps, &st)[0].act, "web.search");
-        assert!(hits("  ", &apps, &st).is_empty());
+        assert_eq!(hits("ter", &more, &st, false)[0].args["id"], "kitty");
+        assert_eq!(hits("volume 65", &apps, &st, false)[0].args["level"], 65);
+        assert_eq!(hits("vol", &apps, &st, false)[0].act, ":vol");
+        assert_eq!(hits("workspace 3", &apps, &st, false)[0].args["number"], 3);
+        assert_eq!(hits("zzz é", &apps, &st, false)[0].act, "web.search");
+        let st = serde_json::json!({ "chat": true, "config": { "face": "cat" } }).as_object().unwrap().clone();
+        let acts = |q: &str, t: bool| hits(q, &apps, &st, t).iter().map(|h| h.act.clone()).collect::<Vec<_>>();
+        assert_eq!(acts("why do cats purr", false), [":ask", "web.search"]);
+        assert_eq!((acts("firefox", false).as_slice(), acts("firefox?", false)[0].as_str(), acts("firefox", true).last().unwrap().as_str()), (["app.launch".to_string()].as_slice(), ":ask", ":ask"));
+        assert!(hits("  ", &apps, &st, false).is_empty());
     }
 }

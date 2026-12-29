@@ -16,7 +16,8 @@ impl Kind {
 fn left(side: f64) -> f64 { if side > 0.0 { 1.0 } else { -1.0 } }
 
 /// How it looks right now. `props` is what it holds and wears, see `props.rs`. `shade` colours its lower edge. `side` is where the tail goes: 1 for right, -1 for left. `sway` moves the tail, first its lower bend and then its tip, and twitches the ears.
-pub struct Pose { pub r: f64, pub side: f64, pub sway: [f64; 2], pub eyes: [[f64; 4]; 2], pub open: f64, pub happy: bool, pub iris: Rgb, pub kind: Kind, pub props: [f64; 3], pub shade: Option<Rgb> }
+pub struct Pose { pub r: f64, pub side: f64, pub sway: [f64; 2], pub eyes: [[f64; 4]; 2], pub open: f64, pub happy: bool, pub iris: Rgb, pub kind: Kind, pub props: [f64; 3], /// How far the ears stand up, because it listens.
+    pub perk: f64, pub shade: Option<Rgb> }
 
 const EAR: [(f64, f64); 3] = [(-22.3, -7.0), (-19.0, -29.5), (-7.0, -22.0)];
 /// The tail as an S: two curves that meet halfway up, as start, two points that pull, middle, two that pull, tip.
@@ -59,7 +60,7 @@ fn head(p: &Pose) -> (f64, f64) { let s = left(p.side); match p.kind { Kind::Cur
 /// How far the head of the soft cat lies on its side.
 const TILT: f64 = 0.62;
 /// The soft cat, lying with its head on the left. All of it is round, and it goes flat and wide like a cushion when it moves.
-fn soft(cr: &Context, sway: [f64; 2], hold: f64, line: Rgb, fur: Rgb) {
+fn soft(cr: &Context, sway: [f64; 2], hold: f64, perk: f64, line: Rgb, fur: Rgb) {
     let [a, b] = sway.map(|v| v.clamp(-1.0, 1.0));
     // Round above and fuller below, the way something heavy and soft rests on the ground.
     let blob = |x: f64, y: f64, w: f64, h: f64| {
@@ -81,7 +82,8 @@ fn soft(cr: &Context, sway: [f64; 2], hold: f64, line: Rgb, fur: Rgb) {
         cr.set_line_width(8.0 + w); let _ = cr.stroke();
         body(); grow(w);
         let _ = cr.save(); cr.translate(-20.0, 2.0); cr.rotate(-TILT);
-        for s in [-1.0, 1.0] { cr.new_path(); cr.move_to(s * 16.5, -6.0); cr.curve_to(s * 17.0, -11.0, s * 16.5 + b, -17.0, s * 14.5 + b, -21.0); cr.curve_to(s * 11.0, -20.0, s * 8.0, -18.5, s * 5.5, -15.5); cr.close_path(); grow(4.0 + w); }
+        // The lower ear points at the card beside it, so it has less room to rise.
+        for s in [-1.0, 1.0] { cr.new_path(); cr.move_to(s * 16.5, -6.0); let up = (3.75 + 1.25 * s) * perk; cr.curve_to(s * 17.0, -11.0, s * 16.5 + b, -17.0 - up, s * 14.5 + b, -21.0 - up); cr.curve_to(s * 11.0, -20.0 - up, s * 8.0, -18.5 - 0.5 * up, s * 5.5, -15.5); cr.close_path(); grow(4.0 + w); }
         let _ = cr.restore();
         head(); grow(w);
     }
@@ -89,7 +91,7 @@ fn soft(cr: &Context, sway: [f64; 2], hold: f64, line: Rgb, fur: Rgb) {
     let _ = cr.save(); body(); cr.clip(); head(); ink(cr, mix(fur, (0.0, 0.0, 0.0), 0.4)); cr.set_line_width(1.4); let _ = cr.stroke(); let _ = cr.restore();
 }
 /// The curled-up cat, lying with its head on the left. The desktop shows between its back and its tail.
-fn curled(cr: &Context, sway: [f64; 2], hold: f64) {
+fn curled(cr: &Context, sway: [f64; 2], hold: f64, perk: f64) {
     let [a, b] = sway.map(|v| v.clamp(-1.0, 1.0));
     let w = cr.line_width();
     // The tail goes over the back, and its tip lifts a little.
@@ -100,8 +102,8 @@ fn curled(cr: &Context, sway: [f64; 2], hold: f64) {
     // The body: around the circle from the tail to the head, two ears, and down behind the head to the back.
     cr.new_path();
     cr.arc(0.0, 0.0, 24.5, -0.55, PI + 0.2);
-    cr.line_to(-20.5 + a, -14.5); cr.line_to(-16.5, -8.8);
-    cr.line_to(-10.5, -8.8); cr.line_to(-6.5 + a, -14.5);
+    cr.line_to(-20.5 + a, -14.5 - 2.5 * perk); cr.line_to(-16.5, -8.8);
+    cr.line_to(-10.5, -8.8); cr.line_to(-6.5 + a, -14.5 - 2.5 * perk);
     cr.curve_to(-3.5, -9.0, -3.5, -2.5, 1.0, -2.5); cr.curve_to(6.0, -2.5, 7.5, -12.0, 20.9, -12.8);
     cr.close_path();
     cr.set_line_width(w);
@@ -126,7 +128,7 @@ fn layers(cr: &Context, t: &Theme, p: &Pose) {
         let a = p.sway[0].clamp(-1.0, 1.0);
         cr.translate(0.0, 20.0); cr.scale(flip * (1.0 + 0.05 * a), 1.0 - 0.09 * a); cr.translate(0.0, -20.0);
         held(cr);
-        soft(cr, p.sway, hold, line, fur);
+        soft(cr, p.sway, hold, p.perk, line, fur);
         props::worn(cr, t, p.kind, p.props);
         let _ = cr.restore();
         return;
@@ -136,7 +138,7 @@ fn layers(cr: &Context, t: &Theme, p: &Pose) {
     // Everything once a little larger in the colour of the line, then the fur over it. That leaves one line around the whole cat.
     for (c, w) in [(line, 2.0), (fur, 0.0)] {
         ink(cr, c);
-        if p.kind == Kind::Curled { let _ = cr.save(); cr.scale(flip, 1.0); cr.set_line_width(2.0 + w); curled(cr, p.sway, hold); let _ = cr.restore(); continue }
+        if p.kind == Kind::Curled { let _ = cr.save(); cr.scale(flip, 1.0); cr.set_line_width(2.0 + w); curled(cr, p.sway, hold, p.perk); let _ = cr.restore(); continue }
         if k > 0.5 {
             cr.new_path(); cr.move_to(q[0].0, q[0].1); for c in q[1..].chunks(3) { cr.curve_to(c[0].0, c[0].1, c[1].0, c[1].1, c[2].0, c[2].1); }
             cr.set_line_width(6.5 + w); let _ = cr.stroke();
@@ -144,7 +146,7 @@ fn layers(cr: &Context, t: &Theme, p: &Pose) {
         cr.set_line_width(5.0 + w);
         for s in [-1.0, 1.0] {
             cr.new_path();
-            for (i, (x, y)) in EAR.iter().enumerate() { cr.line_to(s * x + if i == 1 { p.sway[0] * 2.0 } else { 0.0 }, *y); }
+            for (i, (x, y)) in EAR.iter().enumerate() { cr.line_to(s * x + if i == 1 { p.sway[0] * 2.0 } else { 0.0 }, y - if i == 1 { 4.0 * p.perk } else { 0.0 }); }
             cr.close_path();
             let _ = cr.fill_preserve(); let _ = cr.stroke();
         }
@@ -182,7 +184,7 @@ mod tests {
     #[test]
     fn stays_in_its_box() {
         let t = Theme::read(&crate::config::defaults(), 1);
-        let pose = |side: f64, sway: [f64; 2], happy: bool, kind: Kind, props: [f64; 3]| Pose { props, shade: None, r: 26.0, side, sway, open: 1.0, happy, eyes: match kind { Kind::Curled => [[-4.3, -2.0, 4.8, 5.2], [4.3, -2.0, 4.8, 5.2]], Kind::Soft => [[-8.0, 0.0, 8.0, 9.6], [8.0, 0.0, 8.0, 9.6]], _ => [[-9.0, -6.5, 8.5, 9.5], [9.0, -6.5, 8.5, 9.5]] }, iris: fur(&t, kind).2, kind };
+        let pose = |side: f64, sway: [f64; 2], happy: bool, kind: Kind, props: [f64; 3]| Pose { perk: 0.0, props, shade: None, r: 26.0, side, sway, open: 1.0, happy, eyes: match kind { Kind::Curled => [[-4.3, -2.0, 4.8, 5.2], [4.3, -2.0, 4.8, 5.2]], Kind::Soft => [[-8.0, 0.0, 8.0, 9.6], [8.0, 0.0, 8.0, 9.6]], _ => [[-9.0, -6.5, 8.5, 9.5], [9.0, -6.5, 8.5, 9.5]] }, iris: fur(&t, kind).2, kind };
         // Alone, and with what it can hold and wear. Those come out a little too far for a moment, so that has to fit as well.
         for (kind, held) in [Kind::Black, Kind::Curled, Kind::Soft].into_iter().flat_map(|k| [[false; 3], [true, false, false], [false, true, false], [false, false, true], [true, true, false], [true, false, true]].map(|h| (k, h))) { for side in [-1.0, 1.0] { for sway in [[0.0, 0.0], [1.0, 1.0], [1.0, -1.0], [-1.0, 1.0], [-1.0, -1.0]] {
             let far = if sway == [0.0; 2] { 1.0 } else { 1.05 };

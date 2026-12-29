@@ -10,7 +10,7 @@ pub const FACES: [(&str, &str); 7] = [("eyes", "Eyes"), ("cat", "Cat"), ("black_
 pub fn defaults() -> Value {
     json!({
         "face": "eyes",
-        "font": "Google Sans Flex, Figtree, Noto Sans",
+        "font": "Google Sans Flex, Figtree, Noto Sans, Noto Sans CJK TC, Noto Sans TC, Microsoft JhengHei UI",
         "icon_theme": "",
         "dodge": true,
         "sleep_after": 40,
@@ -22,6 +22,8 @@ pub fn defaults() -> Value {
         "wall_clock": std::env::var_os("SUI_SMALL").is_none(),
         "terminal": "kitty",
         "search": "https://duckduckgo.com/?q=",
+        // Which Claude answers at the dot, through the Claude Code of the person. Empty switches that off.
+        "chat": "claude-haiku-5-5",
         "colors": { "solid": "#1b1b1b", "raised": "#2c2926", "hover": "#45403b", "line": "#5c554d", "ink": "#f3e3cf",
                     "mute": "#b5a797", "accent": "#fac446", "on_accent": "#1b1b1b", "alert": "#ff8f70", "good": "#7fcf6b", "mine": "#5a3a2e" }
     })
@@ -53,6 +55,7 @@ pub fn check(text: &str) -> Result<Value, String> {
     if user["avatar_theme"] == true { for (k, v) in user["face"].as_str().and_then(crate::scene::colors).into_iter().flatten() { c["colors"][k] = json!(v); } }
     merge(c.as_object_mut().unwrap(), user.as_object().ok_or("must be a JSON object")?, "")?;
     if !FACES.iter().any(|f| c["face"] == f.0) { return Err(format!("\"face\" must be one of: {}", FACES.map(|f| f.0).join(", "))); }
+    if !c["chat"].as_str().is_some_and(|m| !m.starts_with('-') && m.chars().all(|x| x.is_ascii_alphanumeric() || "-._[]:/@".contains(x))) { return Err("\"chat\" must be the name of a Claude model, or empty".into()); }
     if !c["sleep_after"].as_f64().is_some_and(|n| (5.0..=86400.0).contains(&n)) { return Err("\"sleep_after\" must be 5 to 86400 seconds".into()); }
     for (k, v) in c["colors"].as_object().unwrap() {
         if color(v.as_str().unwrap_or("")).is_none() { return Err(format!("\"colors.{k}\" must look like \"#fac446\"")); }

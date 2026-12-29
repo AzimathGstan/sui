@@ -21,7 +21,7 @@ impl Spring {
 // The springs of a dot. Eye and text places are relative to its middle.
 pub const X: usize = 0; pub const Y: usize = 1; const R: usize = 2; const AX: usize = 3; const AY: usize = 4; const AW: usize = 5; const AH: usize = 6;
 const BX: usize = 7; const BY: usize = 8; const BW: usize = 9; const BH: usize = 10; const TY: usize = 11; const TS: usize = 12; pub const B: usize = 13;
-const P1: usize = 14; const P2: usize = 15; const P3: usize = 16; const P4: usize = 17; const M: usize = 18; const P5: usize = 19; const D: usize = 20; const W: usize = 21; const TIP: usize = 22; pub const G: usize = 23; const PROP: usize = 24; const N: usize = 27;
+const P1: usize = 14; const P2: usize = 15; const P3: usize = 16; const P4: usize = 17; const M: usize = 18; const P5: usize = 19; const D: usize = 20; const W: usize = 21; const TIP: usize = 22; pub const G: usize = 23; const PROP: usize = 24; const PERK: usize = 27; const N: usize = 28;
 const SHAKE: f64 = 0.45;
 /// The z of a sleeper: how long one lives, how long after the one before it comes, and how long until the next three.
 const ZZZ: (f64, f64, f64) = (2.9, 1.0, 5.6);
@@ -77,7 +77,8 @@ pub struct Mon {
     pub s: [Spring; N], om: f64, pub open: bool, pub mode: Mode, pub flash: String, pub sig: String, pub look: (f64, f64), pub wide: f64,
     pub roll: bool, pub turn: f64, pub peek: bool, pub at: (f64, f64), pub home: (f64, f64), /// On an empty screen the dot is large and has a place of its own: whether it is there, whether it is large, and where the person put it.
     pub perch: bool, pub sit: bool, pub seat: Option<(f64, f64)>, mid: f64, dir: f64, g: f64,
-    pub q: String, pub cur: usize, pub pre: String, pub sel: usize, pub hits: Vec<Hit>, pub talk: Vec<(u64, String, String)>, pub list: Vec<(String, String, Act)>, pub prompt: String, /// The blade in the middle of a list fan: its place, its name, whether it is highlighted, and steps still to turn.
+    pub q: String, pub cur: usize, pub pre: String, pub sel: usize, pub hits: Vec<Hit>, pub talk: Vec<(u64, String, String)>, /// What was said between the person and the cat since the dot was opened, and whether it thinks (1) or talks (2) now.
+    pub past: Vec<(String, String)>, pub mull: u8, pub list: Vec<(String, String, Act)>, pub prompt: String, /// The blade in the middle of a list fan: its place, its name, whether it is highlighted, and steps still to turn.
     pub mid_at: usize, pub mid_id: String, pub lit: bool, pub step_by: i64, pub who: String, pub one: u64, /// The day that is chosen in the calendar, counted from 1970.
     pub day: i64, /// How many sounds the ring has, or 0 for the calendar. For sounds, `day` counts steps around it.
     pub tones: usize, /// The dot stepped inward to make room for the ring.
@@ -91,7 +92,7 @@ pub struct Mon {
     hold: Option<((Mode, usize, i32, i32), (f64, f64))>, spun: i64, /// Where in the track the knob is being dragged, from 0 to 1.
     pub seek: Option<f64>,
     /// The resting cat without its eyes, and what it was drawn for: side of the tail, avatar, theme, then scale, place and battery, and what it holds.
-    coat: std::cell::RefCell<Option<((i32, cat::Kind, u32, [u64; 4], [f64; 3]), ImageSurface)>>,
+    coat: std::cell::RefCell<Option<((i32, cat::Kind, u32, [u64; 4], [f64; 4]), ImageSurface)>>,
     pub pieces: Vec<Piece>, pub desk: Value, pub full: bool, pub hover: Hover, pub over: bool, pub drag: bool, held: bool, pub dial: bool,
     pub dirty: bool, pub waiting: bool, run: bool, last: Instant, posted: (i32, i32), drawn: (Vec<i32>, String, u32), pub scan: Option<crate::ui::Scan>, pub moved: Option<Instant>, pub frames: u32, pub cost: f64,
 }
@@ -99,7 +100,7 @@ pub struct Mon {
 impl Mon {
     pub fn new(id: u32, out: WlOutput) -> Self {
         Mon { id, out, name: String::new(), w: 0.0, h: 0.0, scale: 1.0, dot: None, fan: None, catch: None, wall: None, lock: None, air: vec![], wind: Default::default(), blew: None, still: false, read: (String::new(), Instant::now()), slide: false, org: (0.0, 0.0), s: [Spring::default(); N], om: 18.0, open: false, mode: Fan, flash: String::new(), sig: String::new(),
-            look: (0.0, 0.0), wide: 0.0, roll: false, turn: 0.0, peek: false, at: (1.0, 1.0), home: (1.0, 1.0), perch: false, sit: false, seat: None, hint: None, tick: false, first: None, oops: "", shake: 0.0, nap: None, woke: None, zs: None, sleepy: false, hold: None, spun: 0, mid: -0.75 * PI, dir: 1.0, g: 1.0, q: String::new(), cur: 0, pre: String::new(), sel: 0, hits: vec![], talk: vec![], list: vec![], prompt: String::new(), mid_at: 0, mid_id: String::new(), lit: false, step_by: 0, who: String::new(), one: 0, day: 0, tones: 0, away: false, keyed: false, seek: None,
+            look: (0.0, 0.0), wide: 0.0, roll: false, turn: 0.0, peek: false, at: (1.0, 1.0), home: (1.0, 1.0), perch: false, sit: false, seat: None, hint: None, tick: false, first: None, oops: "", shake: 0.0, nap: None, woke: None, zs: None, sleepy: false, hold: None, spun: 0, mid: -0.75 * PI, dir: 1.0, g: 1.0, q: String::new(), cur: 0, pre: String::new(), sel: 0, hits: vec![], talk: vec![], past: vec![], mull: 0, list: vec![], prompt: String::new(), mid_at: 0, mid_id: String::new(), lit: false, step_by: 0, who: String::new(), one: 0, day: 0, tones: 0, away: false, keyed: false, seek: None,
             coat: Default::default(), pieces: vec![], desk: Value::Null, full: false, hover: Hover::None, over: false, drag: false, held: false, dial: false, dirty: false, waiting: false, run: false, last: Instant::now(), posted: (i32::MIN, 0), drawn: (vec![], String::new(), 0), scan: None, moved: None, frames: 0, cost: 0.0 }
     }
     pub fn centre(&self, p: (f64, f64)) -> (f64, f64) { let m = if self.full && !self.open { 17.0 } else { EDGE }; (m + p.0 * (self.w - 2.0 * m), m + p.1 * (self.h - 2.0 * m)) }
@@ -201,6 +202,8 @@ impl Mon {
         }
         let props = if small { [false; 3] } else { e.props() };
         for k in 0..3 { self.s[PROP + k].t = props[k] as i32 as f64; }
+        // It pricks up its ears while somebody writes to it, and until it has answered.
+        self.s[PERK].t = (self.open && matches!(self.mode, Fan | Chat) && (self.mull > 0 || !self.q.is_empty())) as i32 as f64;
         let shown = self.open || self.peek;
         let card = self.card();
         let on = |b: bool| if b { 1.0 } else { 0.0 };
@@ -421,14 +424,14 @@ impl Mon {
                 if !q.is_empty() {
                     if let Some(v) = launcher::sum(&q) { l.push(("reply".into(), say(vec![Item::new(Kind::Text, "", format!("That’s {v}."))], false))); }
                     else {
-                        self.hits = launcher::hits(&q, &e.apps, &e.st);
+                        self.hits = launcher::hits(&q, &e.apps, &e.st, !self.past.is_empty());
                         self.sel = self.sel.min(self.hits.len().saturating_sub(1));
                         let v = self.hits.iter().enumerate().map(|(i, h)| Item::new(if i == self.sel { Kind::Sel } else { Kind::Row }, &h.icon, h.ask.clone()).note(if i == self.sel { "Enter" } else { "" }).act(":row", json!(i))).collect();
                         l.push(("reply".into(), say(v, true)));
                     }
                 }
                 for (id, u, d) in self.talk.iter().rev().take(if q.is_empty() { 2 } else { 1 }) {
-                    l.push((format!("d{id}"), say(vec![Item::new(Kind::Text, "", d.clone())], false)));
+                    l.push((format!("d{id}"), say(vec![Item::new(Kind::Text, "", if d.is_empty() { "…".into() } else { d.clone() })], false)));
                     l.push((format!("u{id}"), mine(vec![Item::new(Kind::Text, "", u.clone())], false)));
                 }
             }
@@ -742,7 +745,7 @@ impl Mon {
         let at = (self.s[X].c.round() as i32 - BOX / 2, self.s[Y].c.round() as i32 - BOX / 2);
         let moved = at != self.posted;
         if moved { d.shift(at.0, at.1); self.posted = at; }
-        let tail = if e.cat() { [self.s[W].c, self.s[TIP].c, self.tail(), self.s[PROP].c, self.s[PROP + 1].c, self.s[PROP + 2].c] } else { [0.0; 6] }.map(|v| (v * 100.0).round() as i32);
+        let tail = if e.cat() { [self.s[W].c, self.s[TIP].c, self.tail(), self.s[PROP].c, self.s[PROP + 1].c, self.s[PROP + 2].c, self.s[PERK].c] } else { [0.0; 7] }.map(|v| (v * 100.0).round() as i32);
         let look = (self.s[R..=B].iter().map(|s| (s.c * 20.0).round() as i32).chain(tail).chain([e.drain().unwrap_or(-1) as i32, (self.s[G].c * 2000.0).round() as i32]).collect::<Vec<_>>(), self.label(e), e.theme.age * 2 + self.red(e) as u32);
         let mut sent = true;
         if look != self.drawn {
@@ -776,6 +779,13 @@ impl Mon {
     pub fn tail(&self) -> f64 { ((self.w / 2.0 + 60.0 - self.s[X].c) / 30.0).clamp(-1.0, 1.0) }
     /// The cat moves its tail. The spring lets it swing out.
     pub fn wag(&mut self, e: &Env) { if e.cat() && !e.asleep { self.s[W].v = 8.0; self.dirty = true; } }
+    /// While it thinks it looks around, up and to one side and then the other. While it talks it nods, and looks at what it says.
+    pub fn muse(&mut self, e: &Env) {
+        let to = if self.s[X].c > self.w / 2.0 { -4.5 } else { 4.5 };
+        self.look = match self.mull { 1 => (if self.look.0 * to > 0.0 { -0.6 * to } else { to }, -4.0), _ => (to, if self.look.1 > 1.0 { -1.0 } else { 2.0 }) };
+        self.aim(e, if self.mull == 1 { 9.0 } else { 20.0 });
+        self.dirty = true;
+    }
     /// The z of a sleeper rise, sway a little and fade away, three at a time. They have a small surface of their own, so the avatar is not drawn again for them.
     pub fn snore(&mut self, e: &Env) {
         let Some(began) = self.nap else { return };
@@ -834,13 +844,13 @@ impl Mon {
             let side = self.tail();
             // The two dials of the black cat need larger eyes.
             let eye = if kind == cat::Kind::Black { 1.0 + 0.55 * s(G) } else { 1.0 };
-            let pose = cat::Pose { r: s(R).max(1.0), side, sway: [s(W), s(TIP)], eyes: [[s(AX), s(AY), s(AW) * eye, s(AH) * eye], [s(BX), s(BY), s(BW) * eye, s(BH) * eye]], open: s(B).clamp(0.12, 1.1), happy: self.wide > 0.0 && !e.asleep, iris: if self.red(e) { t.alert } else { cat::fur(t, kind).2 }, kind, props: [s(PROP), s(PROP + 1), s(PROP + 2)], shade: shine };
+            let pose = cat::Pose { r: s(R).max(1.0), side, sway: [s(W), s(TIP)], eyes: [[s(AX), s(AY), s(AW) * eye, s(AH) * eye], [s(BX), s(BY), s(BW) * eye, s(BH) * eye]], open: s(B).clamp(0.12, 1.1), happy: self.wide > 0.0 && !e.asleep, iris: if self.red(e) { t.alert } else { cat::fur(t, kind).2 }, kind, props: [s(PROP), s(PROP + 1), s(PROP + 2)], perk: s(PERK).clamp(0.0, 1.3), shade: shine };
             let (half, z, u) = (SPOT as f64, self.scale, self.scale * g);
             if pose.sway == [0.0; 2] && self.s[PROP..].iter().chain(&self.s[X..=R]).all(|s| s.c == s.t) && self.s[G].c == self.s[G].t && pose.r == 26.0 {
                 // The picture starts at a whole pixel of the screen, whatever the scale is. Anywhere else it would look soft.
                 let from = [cx, cy].map(|v| (v * z - half * u).floor());
                 let mid = [cx * z - from[0], cy * z - from[1]];
-                let (mut c, key) = (self.coat.borrow_mut(), ((pose.side * 100.0) as i32, kind, t.age, [u, mid[0], mid[1], shine.map_or(-1.0, |_| e.drain().unwrap_or(0) as f64)].map(f64::to_bits), pose.props));
+                let (mut c, key) = (self.coat.borrow_mut(), ((pose.side * 100.0) as i32, kind, t.age, [u, mid[0], mid[1], shine.map_or(-1.0, |_| e.drain().unwrap_or(0) as f64)].map(f64::to_bits), [pose.props[0], pose.props[1], pose.props[2], pose.perk]));
                 if c.as_ref().is_none_or(|c| c.0 != key) {
                     let n = (2.0 * half * u).ceil() as i32 + 1;
                     *c = ImageSurface::create(Format::ARgb32, n, n).ok().map(|s| { if let Ok(q) = Context::new(&s) { q.translate(mid[0], mid[1]); q.scale(u, u); cat::coat(&q, t, &pose); } (key, s) });

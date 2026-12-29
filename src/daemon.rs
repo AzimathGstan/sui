@@ -4,7 +4,7 @@ use serde_json::{json, Map, Value};
 use std::{collections::{HashMap, VecDeque}, io::{Read, Write}, os::{fd::AsRawFd, unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}, process::CommandExt}},
     process::{Child, Command, Stdio}, sync::mpsc::{channel, Receiver, Sender}, time::{Duration, Instant, SystemTime}};
 
-pub enum Msg { Set(&'static str, Value), Done(u64, Result<Value, String>), Named(u64, Result<String, String>), Gate(Gate), GateGone(String), Tried(u64, Result<(), String>), Opened(Result<(), String>) }
+pub enum Msg { Set(&'static str, Value), Done(u64, Result<Value, String>), Named(u64, Result<String, String>), Said(u64, String), Gate(Gate), GateGone(String), Tried(u64, Result<(), String>), Opened(Result<(), String>) }
 #[derive(Clone)]
 pub struct Link(Sender<Msg>, Wake);
 impl Link { pub fn send(&self, m: Msg) { let _ = self.0.send(m); self.1.wake(); } }
@@ -43,7 +43,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 const ANSWER: Duration = Duration::from_secs(7);
 struct Daemon {
     state: Map<String, Value>, hypr: Option<Hypr>, clients: HashMap<u64, Client>, waiting: HashMap<u64, (u64, Value)>, next: u64, asks: Vec<Ask>,
-    audio: (Sender<audio::Cmd>, Wake), bus: (Sender<(u64, bus::Cmd)>, Wake), log: Option<std::fs::File>, cpu: (u64, u64), locks: VecDeque<Lock>, link: Link,
+    audio: (Sender<audio::Cmd>, Wake), bus: (Sender<(u64, bus::Cmd)>, Wake), log: Option<std::fs::File>, cpu: (u64, u64), locks: VecDeque<Lock>, chat: Option<crate::chat::Chat>, link: Link,
     /// The person's own window edges, while the avatar has replaced them.
     edges: Option<[String; 2]>, held: Option<Held>,
 }
@@ -203,10 +203,12 @@ impl Daemon {
     }
     fn reload(&mut self) {
         match config::load() {
-            Ok(c) => { self.set("config", c); self.set("config_error", Value::Null); self.dress(); }
+            Ok(c) => { self.set("chat", json!(c["chat"] != "" && crate::chat::find().is_some())); self.set("config", c); self.set("config_error", Value::Null); self.dress(); }
             Err(e) => { eprintln!("sui: {}: {e}. Keeping the last good settings.", config::path().display()); self.set("config_error", json!(e)); if !self.state.contains_key("config") { self.set("config", config::defaults()); } }
         }
     }
+    /// Nobody waits for the answer any more.
+    fn hush(&mut self) { if let Some(c) = self.chat.take() { self.waiting.remove(&c.1); } }
     fn write_log(&mut self, who: &str, action: &str, args: &Value, r: &Result<Value, String>) {
         let t = unsafe { let mut tm = std::mem::zeroed(); libc::localtime_r(&libc::time(std::ptr::null_mut()), &mut tm); tm };
         let line = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}  {who:<7} {action} {}  {}\n", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, actions::shown(args), match r { Ok(_) => "ok".into(), Err(e) => format!("failed: {e}") });
@@ -412,6 +414,17 @@ impl Daemon {
                 if let Some(r) = self.call(t, v["action"].as_str().unwrap_or(""), &v["args"], &who) { self.finish(t, r); }
                 return;
             }
+            // A question for Claude. Only one at a time: a new one ends the one before, and so does closing the dot.
+            "chat" => {
+                self.hush();
+                self.next += 1;
+                let (t, c) = (self.next, &self.state["config"]);
+                match if self.held.is_some() { Err("the screen is locked".into()) } else if self.state["chat"] != true { Err("nobody is there to answer".into()) } else { crate::chat::start(&self.link, t, c["chat"].as_str().unwrap_or(""), c["face"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""), &v["past"]) } {
+                    Ok(c) => { self.waiting.insert(t, (client, v["id"].clone())); self.chat = Some(c); return; }
+                    Err(e) => Err(e),
+                }
+            }
+            "hush" => { self.hush(); return; }
             "unlock" => self.unlock(&v["lock"], v["password"].as_str(), v["tick"].as_bool()),
             // These three come from the dot. None of them opens the lock without the password.
             "open_lock" => self.try_lock(v["password"].as_str().unwrap_or("")),
@@ -485,7 +498,7 @@ pub fn run(ui: bool) -> Res<()> {
     { let (l, w) = (link.clone(), bw.clone()); small().name("bus".into()).spawn(move || bus::run(l, brx, w, ui))?; }
     { let l = link.clone(); small().name("camera".into()).spawn(move || crate::camera::run(l))?; }
 
-    let mut d = Daemon { state: Map::new(), hypr: Hypr::new(), clients: HashMap::new(), waiting: HashMap::new(), next: 0, asks: vec![], audio: (atx, aw), bus: (btx, bw), log: None, cpu: (0, 0), locks: VecDeque::new(), link, edges: None, held: None };
+    let mut d = Daemon { state: Map::new(), hypr: Hypr::new(), clients: HashMap::new(), waiting: HashMap::new(), next: 0, asks: vec![], audio: (atx, aw), bus: (btx, bw), log: None, cpu: (0, 0), locks: VecDeque::new(), chat: None, link, edges: None, held: None };
     d.reload();
     for k in ["audio", "media", "network", "bluetooth", "unlock", "lock"] { d.set(k, Value::Null); }
     for k in ["asks", "tray", "windows", "microphone", "camera"] { d.set(k, json!([])); }
@@ -519,8 +532,9 @@ pub fn run(ui: bool) -> Res<()> {
         if ready[0] { wake.drain(); }
         while let Ok(m) = rx.try_recv() { match m {
             Msg::Set(k, v) => d.set(k, v),
-            Msg::Done(t, r) => d.finish(t, r),
+            Msg::Done(t, r) => { if d.chat.as_ref().is_some_and(|c| c.1 == t) { d.chat = None; } d.finish(t, r) }
             Msg::Named(t, r) => d.named(t, r),
+            Msg::Said(t, s) => if let Some((c, id)) = d.waiting.get(&t) { let l = format!("{}\n", json!({ "event": "said", "id": id, "text": s })); if let Some(c) = d.clients.get_mut(c) { c.put(&l); } },
             Msg::Gate(gate) => {
                 let note = gate.extra.as_ref().map(|x| x.note.clone()).unwrap_or_default();
                 match d.locks.iter_mut().find(|l| l.gate.cookie == gate.cookie) {
@@ -569,6 +583,7 @@ pub fn run(ui: bool) -> Res<()> {
             // Questions from someone who left are no longer worth asking.
             let gone: Vec<u64> = d.waiting.iter().filter(|w| w.1 .0 == id).map(|w| *w.0).collect();
             for t in &gone { d.waiting.remove(t); }
+            if d.chat.as_ref().is_some_and(|c| gone.contains(&c.1)) { d.chat = None; }
             let n = d.asks.len();
             d.asks.retain(|a| !gone.contains(&a.token));
             if n != d.asks.len() { d.show_asks(); }

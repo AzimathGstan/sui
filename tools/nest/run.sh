@@ -4,7 +4,7 @@
 cd "$(dirname "${BASH_SOURCE[0]}")"; SRC=$PWD; OUT=${OUT:-$(mktemp -d)}; LANES=${LANES:-5}
 export SUI_BIN=${SUI_BIN:-$(realpath ../../target/release/sui)}
 # The long ones first, so that no lane is left waiting for one of them.
-[ $# -gt 0 ] || set -- leak3 react ui cal daemon win radio fan share clip note pol key sound clock face left lock air zzz back read scene bat agent nine nine2 drag pick wall
+[ $# -gt 0 ] || set -- leak3 react ui cal daemon win radio fan share clip note pol key sound clock face left lock air zzz back read scene bat agent chat nine nine2 drag pick wall
 hyprctl version >/dev/null 2>&1 || { echo "No running Hyprland answers here. After env.sh a shell points at the hidden desktop: use another one."; exit 1; }
 mkdir -p "$OUT"; : > "$OUT/sum.txt"; printf '%s\n' "$@" > "$OUT/todo"; [ $# -lt $LANES ] && LANES=$#
 next(){ flock "$OUT/todo.lock" bash -c 'head -1 "$1"; sed -i 1d "$1"' _ "$OUT/todo"; }

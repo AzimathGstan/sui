@@ -11,7 +11,7 @@ use wayland_protocols_wlr::{layer_shell::v1::client::{zwlr_layer_shell_v1::ZwlrL
 use xkbcommon::xkb;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum T { Blink, Open, Look, Think, Unroll, Land, Bye, Flash, Peek, Meters, Lists, Count, Repeat, Watch, Power, Again, Save, Sit, Shut, Free, Still, Blow, Read, Snore }
+pub enum T { Blink, Open, Look, Think, Unroll, Land, Bye, Flash, Peek, Meters, Lists, Count, Repeat, Watch, Power, Again, Save, Sit, Shut, Free, Still, Blow, Read, Snore, Mull }
 
 /// A search for a clear place: tiny captures, one at a time, so that no frame is held up.
 pub struct Scan { todo: Vec<(f64, f64)>, got: Vec<((f64, f64), f64)>, tried: usize, buf: Option<Buf>, now: (f64, f64) }
@@ -21,7 +21,7 @@ pub struct Sound { pub id: String, pub name: String, pub icon: String, pub level
 pub struct Env {
     pub g: Tools, pub st: Map<String, Value>, pub theme: Theme, pub icons: RefCell<Icons>, pub labels: RefCell<Labels>, pub apps: Vec<apps::App>, apps_at: Option<SystemTime>, pub asleep: bool, /// The screen is locked, or just about to be. Only the clock and the password card are there.
     pub locked: bool, pub vol: i64, pub load: Value, cpu: (u64, u64),
-    pub unread: HashSet<u64>, timers: RefCell<Vec<(Instant, u32, T)>>, n: Cell<u32>, sock: UnixStream, calls: Cell<u64>, menu: Option<(u64, u32)>, /// Networks and devices, only known while their fan is open.
+    pub unread: HashSet<u64>, timers: RefCell<Vec<(Instant, u32, T)>>, n: Cell<u32>, sock: UnixStream, calls: Cell<u64>, chat: Cell<Option<(u64, u64, u32)>>, menu: Option<(u64, u32)>, /// Networks and devices, only known while their fan is open.
     pub nets: Value, pub blues: Value, pub clips: Value, pub tunes: Value, tuned: Instant, copying: Option<u64>, asked: Option<(u64, Mode)>, looks: u32, busy: Option<(u64, String)>, trouble: Option<(String, String)>, vol_busy: Option<u64>, vol_next: Option<(String, i64)>, vol_app: (String, i64), vol_mine: Instant,
 }
 impl Env {
@@ -63,6 +63,15 @@ impl Env {
         let _ = (&self.sock).write_all(format!("{}\n", json!({ "id": id, "op": "call", "action": action, "args": args, "from": "person" })).as_bytes());
         id
     }
+    /// A question for the cat. The answer comes in pieces, to the last line of the talk on that monitor.
+    fn chat(&self, mon: u32, line: u64, text: &str, past: &[(String, String)]) {
+        let id = self.calls.get() + 1;
+        self.calls.set(id);
+        self.chat.set(Some((id, line, mon)));
+        let _ = (&self.sock).write_all(format!("{}\n", json!({ "id": id, "op": "chat", "text": text, "past": past })).as_bytes());
+    }
+    /// Nobody waits for the answer any more, so the program that writes it can stop.
+    fn drop_chat(&self, mon: u32) { if self.chat.get().is_some_and(|c| c.2 == mon) { self.chat.set(None); let _ = (&self.sock).write_all(b"{\"op\":\"hush\"}\n"); } }
     /// Answers the program that waits for a password: with one, or with no.
     fn unlock(&self, p: Option<&str>, tick: Option<bool>) { let _ = (&self.sock).write_all(format!("{}\n", json!({ "op": "unlock", "lock": self.st["unlock"]["id"], "password": p, "tick": tick })).as_bytes()); }
     /// While the dial turns, only one request is on its way at a time, and only the newest level is kept.
@@ -165,7 +174,7 @@ impl Ui {
         // Opening while it glides: stop here instead of running away from the pointer.
         if m.w > 0.0 && !m.full && !m.away { m.at = (((m.s[X].c - EDGE) / (m.w - 2.0 * EDGE)).clamp(0.0, 1.0), ((m.s[Y].c - EDGE) / (m.h - 2.0 * EDGE)).clamp(0.0, 1.0)); }
         (m.open, m.roll, m.peek, m.mode, m.wide, m.look, m.sel, m.cur) = (true, false, false, mode, 0.0, (0.0, 0.0), 0, 0);
-        m.q.clear(); m.pre.clear(); m.talk.clear(); m.hover = Hover::None; m.mid_id.clear(); m.mid_at = 0; m.lit = false; m.step_by = 0; m.day = crate::dot::today(); m.keyed = false; m.seek = None;
+        m.q.clear(); m.pre.clear(); m.talk.clear(); m.past.clear(); m.mull = 0; m.hover = Hover::None; m.mid_id.clear(); m.mid_at = 0; m.lit = false; m.step_by = 0; m.day = crate::dot::today(); m.keyed = false; m.seek = None;
         m.flash.clear();
         if mode == Mode::Msg { e.unread.clear(); }
         for t in [T::Unroll, T::Land, T::Peek, T::Bye, T::Flash] { e.cancel(m.id, t); }
@@ -182,12 +191,13 @@ impl Ui {
         m.catch = None;
         if !m.open && !m.peek { return; }
         let was = m.open;
+        e.drop_chat(m.id);
         // Leaving the password card in any way means no.
         if was && m.mode == Mode::Unlock && !e.st["unlock"].is_null() { e.unlock(None, None); }
         // So does leaving a list that a program waits for.
         if let Some(l) = m.list.first().filter(|l| was && m.mode == Mode::List && l.2 .0 == ":answer") { if e.asks().iter().any(|a| a["id"] == l.2 .1["id"] && a["firm"] == true) { e.call("dot.answer", json!({ "id": l.2 .1["id"], "choice": -1 })); } }
         (m.open, m.peek, m.mode, m.look) = (false, false, Mode::Fan, (0.0, 0.0));
-        m.q.clear(); m.pre.clear(); m.cur = 0; m.talk.clear(); m.list.clear(); m.flash.clear(); m.hover = Hover::None; m.dial = false; m.seek = None; m.keyed = false; m.hint = None;
+        m.q.clear(); m.pre.clear(); m.cur = 0; m.talk.clear(); m.past.clear(); m.mull = 0; m.list.clear(); m.flash.clear(); m.hover = Hover::None; m.dial = false; m.seek = None; m.keyed = false; m.hint = None;
         for t in [T::Bye, T::Meters, T::Lists, T::Count, T::Peek, T::Flash] { e.cancel(m.id, t); }
         if was { e.icons.borrow_mut().thumbs.clear(); }
         // Let go of the keyboard at once, not when the animation ends.
@@ -204,7 +214,8 @@ impl Ui {
     fn close_all(&mut self) { for i in 0..self.mons.len() { self.close(i) } }
     fn mode(&mut self, i: usize, mode: Mode) {
         let m = &mut self.mons[i];
-        m.mode = mode; m.q.clear(); m.pre.clear(); m.cur = 0; m.talk.clear(); m.sel = 0; m.mid_id.clear(); m.mid_at = 0; m.lit = mode == Mode::Clip; m.step_by = 0; m.day = if mode == Mode::Vol { 0 } else { crate::dot::today() }; m.seek = None;
+        self.e.drop_chat(m.id);
+        m.mode = mode; m.q.clear(); m.pre.clear(); m.cur = 0; m.talk.clear(); m.past.clear(); m.mull = 0; m.sel = 0; m.mid_id.clear(); m.mid_at = 0; m.lit = mode == Mode::Clip; m.step_by = 0; m.day = if mode == Mode::Vol { 0 } else { crate::dot::today() }; m.seek = None;
         if mode == Mode::Vol { m.who.clear(); }
         if m.keyed { (m.keyed, m.hover) = (false, Hover::None); }
         m.flash = if mode == Mode::Vol { format!("{}%", self.e.vol) } else { String::new() };
@@ -669,6 +680,7 @@ impl Ui {
         if q.is_empty() { return self.close(i); }
         let sum = crate::launcher::sum(&q);
         let h = if sum.is_none() { m.hits.get(m.sel).cloned() } else { None };
+        if h.as_ref().is_some_and(|h| h.act == ":ask") { return self.ask_cat(i, q); }
         let done = match (&sum, &h) { (Some(s), _) => s.clone(), (_, Some(h)) if h.act.starts_with(':') => { let a = (h.act.clone(), Value::Null); return self.act(i, a, false) } (_, Some(h)) => h.done.clone(), _ => return };
         self.uid += 1;
         m.talk.push((self.uid, q, done));
@@ -681,6 +693,38 @@ impl Ui {
         self.redo(i);
         self.blink(i);
         self.e.later(id, if quick { 450 } else { 3200 }, T::Bye);
+    }
+    fn ask_cat(&mut self, i: usize, q: String) {
+        self.uid += 1;
+        let (m, e) = (&mut self.mons[i], &self.e);
+        // One that was still being answered stays as far as it got.
+        if m.mull > 0 { if let Some(t) = m.talk.last_mut() { t.2 += "…"; } }
+        e.chat(m.id, self.uid, &q, &m.past[m.past.len().saturating_sub(6)..]);
+        m.talk.push((self.uid, q, String::new()));
+        m.q.clear(); m.cur = 0; m.sel = 0;
+        (m.mull, m.wide, m.look) = (1, 0.0, (0.0, 0.0));
+        for t in [T::Bye, T::Look] { e.cancel(m.id, t); }
+        e.later(m.id, 250, T::Mull);
+        m.wag(e);
+        self.redo(i);
+    }
+    /// A piece of the answer, or all of it, or why there is none.
+    fn heard(&mut self, (_, line, mon): (u64, u64, u32), text: Result<&str, &str>, over: bool) {
+        if over { self.e.chat.set(None); }
+        let Some(i) = self.mon(mon) else { return };
+        let (m, e) = (&mut self.mons[i], &self.e);
+        let Some(t) = m.talk.iter_mut().find(|t| t.0 == line) else { return };
+        t.2 = match text { Ok(s) => s.into(), Err(s) => format!("I could not ask: {s}.") };
+        if over && text.is_ok() { let t = (t.1.clone(), t.2.clone()); m.past.push(t); }
+        m.mull = !over as u8 * 2;
+        if !over { m.muse(e); return self.redo(i); }
+        e.cancel(m.id, T::Mull);
+        if text.is_err() { m.look = (0.0, 0.0); m.nope(); } else { (m.look, m.wide) = ((0.0, 0.0), 2.5); m.wag(e); }
+        e.later(m.id, 1100, T::Look);
+        // Time to read it. Typing, a click elsewhere or Escape end that sooner.
+        e.later(m.id, 60_000, T::Bye);
+        m.aim(e, 14.0);
+        self.redo(i);
     }
     fn insert(&mut self, i: usize, s: &str) {
         let s: String = s.chars().filter(|c| !c.is_control()).collect();
@@ -922,6 +966,7 @@ impl Ui {
             T::Meters => if m.open { e.load = crate::daemon::system(&mut e.cpu); e.later(id, 2000, T::Meters); if m.mode == Mode::Fan { self.redo(i) } },
             T::Again => m.dirty = true,
             T::Read => m.slide = true,
+            T::Mull => if m.open && m.mull == 1 { e.later(id, 1300, T::Mull); m.muse(e); if m.look.0 > 0.0 { m.wag(e); } },
             T::Snore => m.snore(e),
             T::Shut => self.shut(),
             T::Free => self.release(),
@@ -1005,6 +1050,11 @@ impl Ui {
             return;
         }
         let id = v["id"].as_u64();
+        if let Some(c) = self.e.chat.get().filter(|c| Some(c.0) == id) {
+            let said = v["event"] == "said";
+            return self.heard(c, match v["error"].as_str() { Some(e) => Err(e), None => Ok((if said { &v["text"] } else { &v["ok"] }).as_str().unwrap_or("")) }, !said);
+        }
+        if v["event"] == "said" { return; }
         if id.is_some() && id == self.e.vol_busy { self.e.vol_busy = None; if let Some((app, n)) = self.e.vol_next.take() { self.e.volume(&app, n) } return; }
         if let Some((_, mon)) = self.e.menu.filter(|m| Some(m.0) == id) {
             self.e.menu = None;
@@ -1445,7 +1495,7 @@ pub fn run() -> Res<()> {
     let config = crate::config::defaults();
     let old = Instant::now() - Duration::from_secs(1);
     let e = Env { g, theme: Theme::read(&config, 1), icons: RefCell::new(Icons::new(wake.clone())), labels: Default::default(), st: Map::from_iter(["asks", "tray", "audio", "media", "network", "bluetooth", "notifications", "theme", "desktop", "unlock", "lock", "microphone", "camera"].map(|k| (k.to_string(), Value::Null)).into_iter().chain([("config".to_string(), config)])),
-        apps: vec![], apps_at: None, asleep: false, locked: false, vol: 0, load: Value::Null, cpu: (0, 0), unread: HashSet::new(), timers: RefCell::new(vec![]), n: Cell::new(0), sock: sock.try_clone()?, calls: Cell::new(0), menu: None, nets: Value::Null, blues: Value::Null, clips: Value::Null, tunes: Value::Null, tuned: old, copying: None, asked: None, looks: 0, busy: None, trouble: None, vol_busy: None, vol_next: None, vol_app: (String::new(), 0), vol_mine: old };
+        apps: vec![], apps_at: None, asleep: false, locked: false, vol: 0, load: Value::Null, cpu: (0, 0), unread: HashSet::new(), timers: RefCell::new(vec![]), n: Cell::new(0), sock: sock.try_clone()?, calls: Cell::new(0), chat: Cell::new(None), menu: None, nets: Value::Null, blues: Value::Null, clips: Value::Null, tunes: Value::Null, tuned: old, copying: None, asked: None, looks: 0, busy: None, trouble: None, vol_busy: None, vol_next: None, vol_app: (String::new(), 0), vol_mine: old };
     let homes = std::fs::read_to_string(state_dir().join("dot.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object).unwrap_or(json!({}));
     let mut ui = Ui { e, mons: vec![], xdg: bind!(3)?, capture: bind!(3).ok(), ptr: Pointer::default(), keys: Keys { ctx: xkb::Context::new(xkb::CONTEXT_NO_FLAGS), state: None, rate: (0, 0), held: None, focus: false }, shape: None, shapes: bind!(1).ok(), rels: bind!(1).ok(),
         _ime: ime, ime_next: (None, None, 0), notifier: bind!(1).ok(), idle: None, seat, uid: 0, homes, first: false, locker: bind!(1).ok(), held: None, shut: false, conn: conn.clone() };

@@ -5,6 +5,7 @@ mod audio;
 mod bus;
 mod camera;
 mod cat;
+mod chat;
 mod client;
 mod clip;
 mod config;

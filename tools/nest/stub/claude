@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+# stands in for the real one, which must never be asked from a test. It writes down how it was started and what it was asked.
+import sys,os,json,time
+q=sys.stdin.read();T=os.environ['T']
+open(T+'/claude.log','a').write(json.dumps(dict(args=sys.argv[1:],q=q,pid=os.getpid(),env=[k for k in os.environ if k.startswith('CLAUDE')]))+'\n')
+def out(v): print(json.dumps(v),flush=True)
+def end(t,bad=False): out(dict(type='result',is_error=bad,result=t));sys.exit()
+last=q.split('Now the person says: ')[-1];time.sleep(1.2)
+if 'broken' in last: end('Not logged in · Please run /login',True)
+t='Cats purr when they are content, and sometimes to calm themselves. I do it too \U0001f43e' if 'purr' in last else 'word '*400 if 'long' in last else 'You said: '+last
+for i in range(0,len(t),12): out(dict(type='stream_event',event=dict(type='content_block_delta',delta=dict(type='text_delta',text=t[i:i+12]))));time.sleep(.06)
+end(t)
