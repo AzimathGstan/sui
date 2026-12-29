@@ -327,10 +327,24 @@ fn menu(c: &Connection, item: &str) -> Result<Value, String> {
 }
 
 /// Work that may take long answers later, from a thread of its own.
-pub fn slow(link: &Link, t: u64, f: impl FnOnce() -> Result<Value, String> + Send + 'static) {
+pub fn slow(link: &Link, t: u64, f: impl FnOnce() -> Result<Value, String> + Send + 'static) { apart(link, move || Msg::Done(t, f()), Msg::Done(t, Err("too busy".into()))) }
+pub fn apart(link: &Link, f: impl FnOnce() -> Msg + Send + 'static, busy: Msg) {
     let l = link.clone();
-    let run = move || l.send(Msg::Done(t, f()));
-    if std::thread::Builder::new().stack_size(256 * 1024).spawn(run).is_err() { link.send(Msg::Done(t, Err("too busy".into()))); }
+    if std::thread::Builder::new().stack_size(256 * 1024).spawn(move || l.send(f())).is_err() { link.send(busy); }
+}
+fn label(c: &Connection, item: &str, id: i32) -> Result<String, String> { menu(c, item)?.as_array().and_then(|l| l.iter().find(|x| x["id"] == id)).and_then(|x| x["label"].as_str()).map(String::from).ok_or("that menu has no such entry".into()) }
+/// What an entry in a tray menu is called.
+pub fn entry(item: &str, id: i32) -> Result<String, String> { label(&connect(BusType::Session).ok_or("no session bus")?, item, id) }
+/// Uses the entry, if it still is what the person agreed to.
+pub fn choose(item: &str, id: i32, same: impl Fn(&str) -> bool) -> Result<Value, String> {
+    let c = connect(BusType::Session).ok_or("no session bus")?;
+    if same(&label(&c, item, id)?) { click(&c, item, id) } else { Err("the menu changed meanwhile".into()) }
+}
+fn click(c: &Connection, item: &str, id: i32) -> Result<Value, String> {
+    let (n, p) = split(item);
+    let m: dbus::Path = c.with_proxy(&n[..], p, WAIT).get(ITEM, "Menu").map_err(|_| "this program has no menu")?;
+    c.with_proxy(&n[..], m, WAIT).method_call::<(), _, _, _>(MENU, "Event", (id, "clicked", Variant(0i32), 0u32)).map_err(|e| e.message().unwrap_or("it did not answer").to_string())?;
+    Ok(json!(true))
 }
 fn command(c: &Connection, sys: Option<&Connection>, st: &State, cmd: Cmd) -> Result<Value, String> {
     let e = |e: dbus::Error| e.message().unwrap_or("it did not answer").to_string();
@@ -370,11 +384,7 @@ fn command(c: &Connection, sys: Option<&Connection>, st: &State, cmd: Cmd) -> Re
         }
         Cmd::Tray(i) => { let (n, p) = split(&i); c.with_proxy(n, p, WAIT).method_call::<(), _, _, _>(ITEM, "Activate", (0i32, 0i32)).map_err(e)?; }
         Cmd::Menu(i) => return menu(c, &i),
-        Cmd::Click(i, id) => {
-            let (n, p) = split(&i);
-            let m: dbus::Path = c.with_proxy(&n[..], p, WAIT).get(ITEM, "Menu").map_err(|_| "this program has no menu")?;
-            c.with_proxy(&n[..], m, WAIT).method_call::<(), _, _, _>(MENU, "Event", (id, "clicked", Variant(0i32), 0u32)).map_err(e)?;
-        }
+        Cmd::Click(i, id) => return click(c, &i, id),
     }
     Ok(json!(true))
 }

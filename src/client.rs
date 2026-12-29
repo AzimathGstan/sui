@@ -137,7 +137,7 @@ pub fn mcp() -> Res<()> {
                 let name = p["name"].as_str().unwrap_or("");
                 let req = match actions::ACTIONS.iter().find(|a| a.id.replace('.', "_") == name) {
                     Some(a) => Some(json!({ "op": "call", "action": a.id, "args": p["arguments"], "from": "agent" })),
-                    None if name == "get_state" => Some(json!({ "op": "get", "path": p["arguments"]["path"].as_str().unwrap_or("") })),
+                    None if name == "get_state" => Some(json!({ "op": "get", "path": p["arguments"]["path"].as_str().unwrap_or(""), "from": "agent" })),
                     None => None,
                 };
                 match req {

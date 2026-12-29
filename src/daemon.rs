@@ -4,10 +4,20 @@ use serde_json::{json, Map, Value};
 use std::{collections::{HashMap, VecDeque}, io::{Read, Write}, os::{fd::AsRawFd, unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}, process::CommandExt}},
     process::{Child, Command, Stdio}, sync::mpsc::{channel, Receiver, Sender}, time::{Duration, Instant, SystemTime}};
 
-pub enum Msg { Set(&'static str, Value), Done(u64, Result<Value, String>), Gate(Gate), GateGone(String), Tried(u64, Result<(), String>), Opened(Result<(), String>) }
+pub enum Msg { Set(&'static str, Value), Done(u64, Result<Value, String>), Named(u64, Result<String, String>), Gate(Gate), GateGone(String), Tried(u64, Result<(), String>), Opened(Result<(), String>) }
 #[derive(Clone)]
 pub struct Link(Sender<Msg>, Wake);
 impl Link { pub fn send(&self, m: Msg) { let _ = self.0.send(m); self.1.wake(); } }
+
+/// What agents do not get to read: password prompts, and the questions to the person, which can show a piece of the clipboard.
+const PRIVATE: &[&str] = &["unlock", "asks"];
+fn ask(wish: &str) -> String { format!("An agent wants to: {wish}. Is that OK?") }
+/// A name from a program, short and in quotes. It cannot end the quote itself, start a line or turn the text around.
+fn quoted(s: &str, most: usize, none: &str) -> String {
+    let s: String = s.chars().filter(|c| c.is_whitespace() || !c.is_control() && !matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')).map(|c| if matches!(c, '“' | '”' | '„' | '"') { '\'' } else { c }).collect();
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.is_empty() { none.into() } else if s.chars().count() > most { format!("“{}…”", s.chars().take(most).collect::<String>().trim_end()) } else { format!("“{s}”") }
+}
 
 struct Client { s: UnixStream, buf: Vec<u8>, out: Vec<u8>, sub: bool, dead: bool }
 /// A question on screen. `run` is the action that starts if the answer is yes; without it the answer itself is the result.
@@ -81,7 +91,7 @@ impl Daemon {
     }
     fn cast(&mut self, v: &Value) { let l = format!("{v}\n"); for c in self.clients.values_mut().filter(|c| c.sub) { c.put(&l); } }
     fn refresh(&mut self) { if let Some((d, w)) = self.hypr.as_ref().map(Hypr::read) { self.set("desktop", d); self.set("windows", w); } }
-    fn show_asks(&mut self) { let v = json!(self.asks.iter().map(|a| json!({ "id": a.id, "text": a.text, "options": a.options, "icons": a.icons, "tick": a.tick, "firm": a.firm, "approval": a.run.is_some() })).collect::<Vec<_>>()); self.set("asks", v); }
+    fn show_asks(&mut self) { let v = json!(self.asks.iter().filter(|a| !a.text.is_empty() || a.run.is_none()).map(|a| json!({ "id": a.id, "text": a.text, "options": a.options, "icons": a.icons, "tick": a.tick, "firm": a.firm, "approval": a.run.is_some() })).collect::<Vec<_>>()); self.set("asks", v); }
     fn show_lock(&mut self) {
         let v = self.locks.front_mut().map_or(Value::Null, |l| {
             // The clock time is for the countdown at the dot.
@@ -212,12 +222,50 @@ impl Daemon {
     }
     fn finish(&mut self, token: u64, r: Result<Value, String>) { if let Some((c, id)) = self.waiting.remove(&token) { self.answer(c, &id, r); } }
 
-    /// What an approval question should say. Names come from programs, so they are shown as quotes.
-    fn question(&self, a: &actions::Action, args: &Value) -> String {
-        let mut s = format!("An agent wants to: {}", a.title.to_lowercase());
-        if let Some(w) = args["address"].as_str().and_then(|x| self.state.get("windows")?.as_array()?.iter().find(|w| w["address"] == x)) { s += &format!(" “{}”", w["title"].as_str().unwrap_or("").chars().take(60).collect::<String>()); }
-        else if args.as_object().is_some_and(|m| !m.is_empty()) { s += &format!(" ({})", actions::shown(args).as_object().unwrap().iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(", ").chars().take(90).collect::<String>()); }
-        s + ". Is that OK?"
+    /// What an agent wants, in words a person can judge. An error if there is no such thing, and `None` if `look_up` has to find the name first.
+    fn wish(&self, a: &actions::Action, args: &Value) -> Option<Result<String, String>> {
+        let find = |l: &Value, k: &str| l.as_array().and_then(|l| l.iter().find(|x| x[k] == args[k] || x[k].is_number() && x[k].as_f64() == args[k].as_f64()).cloned());
+        let (s, turn) = (|v: &Value| v.as_str().unwrap_or("").to_string(), if args["on"] == true { "on" } else { "off" });
+        Some(Ok(match a.id {
+            "bluetooth.connect" | "bluetooth.disconnect" | "clipboard.delete" | "tray.click" => return None,
+            "window.close" => match find(&self.state["windows"], "address") { Some(w) => format!("close window {}", quoted(&s(&w["title"]), 60, "without a title")), None => return Some(Err("there is no such window".into())) },
+            "notification.act" => {
+                let Some(m) = find(&self.state["notifications"]["list"], "id") else { return Some(Err("that message is gone".into())) };
+                let Some(b) = find(&m["actions"], "key") else { return Some(Err("that message has no such button".into())) };
+                format!("press {} on the message {} from {}", quoted(&s(&b["label"]), 30, "a button without a name"), quoted(&s(&m["title"]), 40, "without a title"), quoted(&s(&m["app"]), 24, "an unknown program"))
+            }
+            "network.set_wifi" => format!("turn Wi-Fi {turn}"),
+            "bluetooth.set_power" => format!("turn Bluetooth {turn}"),
+            "network.connect" => format!("join the Wi-Fi {}", quoted(&s(&args["name"]), 40, "without a name")),
+            _ => {
+                let more = actions::shown(args).as_object().filter(|m| !m.is_empty()).map(|m| m.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(", "));
+                a.title.to_lowercase() + &more.map_or(String::new(), |m| format!(" ({})", m.chars().take(90).collect::<String>()))
+            }
+        }))
+    }
+    /// The names that sui does not have at hand. A program may take its time to answer, so this has a thread of its own.
+    fn look_up(&self, token: u64, id: &str, args: &Value) {
+        let (id, args) = (id.to_string(), args.clone());
+        let title = self.state["tray"].as_array().and_then(|l| l.iter().find(|x| x["item"] == args["item"])).map(|x| x["title"].as_str().unwrap_or("").to_string());
+        bus::apart(&self.link, move || Msg::Named(token, match &*id {
+            "clipboard.delete" => clip::list().and_then(|l| match l.as_array().unwrap().iter().find(|x| x["id"].as_f64() == args["id"].as_f64()) {
+                Some(x) if x["picture"] == true => Ok(format!("forget a copied picture ({})", x["text"].as_str().unwrap_or(""))),
+                Some(x) => Ok(format!("forget the copied text {}", quoted(x["text"].as_str().unwrap_or(""), 40, "without letters"))),
+                None => Err("that entry is gone".into()),
+            }),
+            "tray.click" => title.ok_or("that program is gone".to_string()).and_then(|t| Ok(format!("choose {} in the menu of {}", quoted(&bus::entry(args["item"].as_str().unwrap_or(""), args["id"].as_f64().unwrap_or(0.) as i32)?, 40, "an entry without a name"), quoted(&t, 30, "a program without a name")))),
+            _ => crate::radio::device(args["address"].as_str().unwrap_or("")).map(|d| {
+                let n = quoted(d["name"].as_str().unwrap_or(""), 40, "a device without a name");
+                if id == "bluetooth.disconnect" { format!("disconnect {n} from Bluetooth") } else if d["paired"] == true { format!("connect {n} over Bluetooth") } else { format!("pair with a new Bluetooth device, {n}") }
+            }),
+        }), Msg::Named(token, Err("too busy".into())));
+    }
+    fn named(&mut self, token: u64, r: Result<String, String>) {
+        let Some(i) = self.asks.iter().position(|a| a.token == token) else { return };
+        match r {
+            Ok(w) => { let a = &mut self.asks[i]; (a.text, a.until) = (ask(&w), Instant::now() + Duration::from_secs(60)); self.show_asks(); }
+            Err(e) => { self.asks.remove(i); self.finish(token, Err(e)); }
+        }
     }
     /// `None` means the answer comes later.
     fn call(&mut self, token: u64, id: &str, args: &Value, who: &str) -> Option<Result<Value, String>> {
@@ -228,7 +276,8 @@ impl Daemon {
         if who == "agent" && a.risk == Risk::Destructive {
             if self.asks.len() >= 3 { return Some(Err("too many open questions".into())); }
             if !self.clients.values().any(|c| c.sub) { return Some(Err("nobody can approve this, because the dot is not running".into())); }
-            let text = self.question(a, args);
+            // Without a name nobody could judge the question, so it is not shown before there is one.
+            let text = match self.wish(a, args) { Some(Ok(w)) => ask(&w), Some(Err(e)) => return Some(Err(e)), None => { self.look_up(token, id, args); String::new() } };
             self.asks.push(Ask { id: token, token, text, options: vec![], icons: Value::Null, tick: Value::Null, firm: false, run: Some((id.into(), args.clone())), until: Instant::now() + Duration::from_secs(60) });
             self.show_asks();
             return None;
@@ -277,7 +326,7 @@ impl Daemon {
                 return None;
             }
             "dot.answer" => {
-                let Some(i) = self.asks.iter().position(|a| a.id as f64 == n("id")) else { return Some(Err("that question is gone".into())) };
+                let Some(i) = self.asks.iter().position(|a| a.id as f64 == n("id") && (a.run.is_none() || !a.text.is_empty())) else { return Some(Err("that question is gone".into())) };
                 let (a, choice) = (self.asks.remove(i), n("choice"));
                 self.show_asks();
                 self.settle(a, choice as i64, args["tick"] == true);
@@ -323,15 +372,23 @@ impl Daemon {
     fn settle(&mut self, a: Ask, choice: i64, tick: bool) {
         let r = match a.run {
             None => match a.options.get(choice as usize) { Some(o) if choice >= 0 => Ok(if a.tick.is_null() { json!({ "index": choice, "choice": o }) } else { json!({ "index": choice, "choice": o, "tick": tick }) }), _ => Err("nothing was chosen".into()) },
-            Some((id, args)) if choice == 1 => { let r = self.act(a.token, &id, &args); self.write_log("agent", &id, &args, r.as_ref().unwrap_or(&Ok(Value::Null))); match r { Some(r) => r, None => return } }
+            Some((id, args)) if choice == 1 => {
+                // Ids can come to mean something else while the question is open. The yes was only for what the question said.
+                let r = match &*id {
+                    "notification.act" if actions::find(&id).and_then(|x| self.wish(x, &args)).is_none_or(|w| w.map_or(true, |w| ask(&w) != a.text)) => Some(Err("the message changed meanwhile".into())),
+                    "tray.click" => { let (i, n, was) = (args["item"].as_str().unwrap_or("").to_string(), args["id"].as_f64().unwrap_or(0.) as i32, a.text.clone()); bus::slow(&self.link, a.token, move || bus::choose(&i, n, |l| was.contains(&format!("choose {} in the menu", quoted(l, 40, "an entry without a name"))))); None }
+                    _ => self.act(a.token, &id, &args),
+                };
+                self.write_log("agent", &id, &args, r.as_ref().unwrap_or(&Ok(Value::Null))); match r { Some(r) => r, None => return } }
             Some((id, args)) => { let r = Err("the person said no".to_string()); self.write_log("agent", &id, &args, &r); r }
         };
         self.finish(a.token, r);
     }
-    fn get(&mut self, path: &str) -> Result<Value, String> {
+    fn get(&mut self, path: &str, agent: bool) -> Result<Value, String> {
         let first = path.split('.').next().unwrap_or("");
+        if agent && PRIVATE.contains(&first) { return Err(format!("agents cannot see \"{first}\"")); }
         if first == "system" || first.is_empty() { let v = system(&mut self.cpu); self.state.insert("system".into(), v); }
-        if path.is_empty() { return Ok(Value::Object(self.state.clone())); }
+        if path.is_empty() { return Ok(self.state.iter().filter(|x| !agent || !PRIVATE.contains(&&**x.0)).map(|x| (x.0.clone(), x.1.clone())).collect::<Map<_, _>>().into()); }
         let mut v = self.state.get(first).ok_or(format!("no state called \"{first}\""))?;
         for p in path.split('.').skip(1) { v = p.parse::<usize>().ok().and_then(|i| v.get(i)).or_else(|| v.get(p)).ok_or(format!("nothing at \"{path}\""))?; }
         Ok(v.clone())
@@ -340,7 +397,7 @@ impl Daemon {
         let v: Value = match serde_json::from_slice(l) { Ok(v) => v, Err(e) => return self.answer(client, &Value::Null, Err(format!("not valid JSON: {e}"))) };
         let r = match v["op"].as_str().unwrap_or("") {
             "list" => Ok(json!(actions::ACTIONS.iter().map(|a| a.describe()).collect::<Vec<_>>())),
-            "get" => self.get(v["path"].as_str().unwrap_or("")),
+            "get" => self.get(v["path"].as_str().unwrap_or(""), v["from"] == "agent"),
             "subscribe" => {
                 self.answer(client, &v["id"], Ok(json!(true)));
                 let s = json!({ "event": "state", "state": self.state });
@@ -463,6 +520,7 @@ pub fn run(ui: bool) -> Res<()> {
         while let Ok(m) = rx.try_recv() { match m {
             Msg::Set(k, v) => d.set(k, v),
             Msg::Done(t, r) => d.finish(t, r),
+            Msg::Named(t, r) => d.named(t, r),
             Msg::Gate(gate) => {
                 let note = gate.extra.as_ref().map(|x| x.note.clone()).unwrap_or_default();
                 match d.locks.iter_mut().find(|l| l.gate.cookie == gate.cookie) {
@@ -533,3 +591,14 @@ pub fn run(ui: bool) -> Res<()> {
 }
 static CHILD_WAKE: std::sync::OnceLock<Wake> = std::sync::OnceLock::new();
 extern "C" fn on_child(_: i32) { if let Some(w) = CHILD_WAKE.get() { w.wake(); } }
+
+#[cfg(test)]
+mod tests {
+    use super::quoted;
+    #[test]
+    fn names_stay_inside_their_quotes() {
+        assert_eq!(quoted("a” from “b\"\n c", 40, ""), "“a' from 'b' c”");
+        assert_eq!(quoted("\u{202e}abc\u{200b}", 40, ""), "“abc”");
+        assert_eq!((quoted(" \u{200b}\n", 9, "none").as_str(), quoted("long name", 5, "").as_str()), ("none", "“long…”"));
+    }
+}

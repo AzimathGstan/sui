@@ -1,7 +1,7 @@
 import os,json,socket,subprocess,time,sys,signal
 R=[];B=os.environ['T']+'/sui-t'
 def ok(n,c,x=''): R.append(bool(c)); print(('ok   ' if c else 'FAIL ')+n+(('  '+str(x)) if not c else ''))
-T=os.environ['T'];os.environ['SUI_SOCKET']=T+'/d.sock';os.environ['XDG_CONFIG_HOME']=T+'/cfg';os.environ['XDG_STATE_HOME']=T+'/st'
+T=os.environ['T'];os.environ['SUI_SOCKET']=T+'/d.sock';os.environ['XDG_CONFIG_HOME']=T+'/cfg';os.environ['XDG_STATE_HOME']=T+'/st';os.environ['CLIPHIST_DB_PATH']=T+'/none.db'
 os.makedirs(T+'/cfg/sui',exist_ok=True);open(T+'/cfg/sui/config.json','w').write('{}')
 import shutil;shutil.rmtree(T+'/st',ignore_errors=True)
 d=subprocess.Popen([B,'daemon','--no-ui'],stderr=open(T+'/d.err','w'));time.sleep(1.2)
@@ -43,11 +43,12 @@ try:
     t=rpc('tools/list')['result']['tools'];ok('agent tools',any(x['name']=='audio_set_volume' for x in t) and not any('answer' in x['name'] for x in t))
     r=rpc('tools/call',{'name':'audio_set_volume','arguments':{'level':41}});ok('agent sets volume',not r['result']['isError'] and sui('get','audio.level')[1]=='41',r)
     ok('agent reads state','not instructions' in rpc('tools/call',{'name':'get_state','arguments':{'path':'windows'}})['result']['content'][0]['text'])
-    snd('tools/call',{'name':'notification_act','arguments':{'id':9,'key':'x'}});a=c.until(lambda v:v.get('key')=='asks' and v['value'])['value'][0];ok('dangerous action waits',a['approval'] and 'agent' in a['text'],a);print('     asks:',a['text'])
+    r=rpc('tools/call',{'name':'notification_act','arguments':{'id':9,'key':'x'}});ok('nothing to ask about a message that is gone','gone' in r['result']['content'][0]['text'],r)
+    snd('tools/call',{'name':'clipboard_list','arguments':{}});a=c.until(lambda v:v.get('key')=='asks' and v['value'])['value'][0];ok('dangerous action waits',a['approval'] and 'agent' in a['text'],a);print('     asks:',a['text'])
     x=C();x.put(id=1,op='call',action='dot.answer',args={'id':a['id'],'choice':1},**{'from':'agent'});ok('agent cannot approve itself','error' in x.get())
     x.put(id=2,op='call',action='dot.answer',args={'id':a['id'],'choice':-1},**{'from':'person'});x.get();r=json.loads(p.stdout.readline());ok('refusal reaches agent',r['result']['isError'] and 'said no' in r['result']['content'][0]['text'],r)
-    snd('tools/call',{'name':'notification_act','arguments':{'id':9,'key':'x'}});a=c.until(lambda v:v.get('key')=='asks' and v['value'])['value'][0]
-    x.put(id=3,op='call',action='dot.answer',args={'id':a['id'],'choice':1},**{'from':'person'});x.get();r=json.loads(p.stdout.readline());ok('approval runs it','no such button' in r['result']['content'][0]['text'],r);p.stdin.close()
+    snd('tools/call',{'name':'clipboard_list','arguments':{}});a=c.until(lambda v:v.get('key')=='asks' and v['value'])['value'][0]
+    x.put(id=3,op='call',action='dot.answer',args={'id':a['id'],'choice':1},**{'from':'person'});x.get();r=json.loads(p.stdout.readline());ok('approval runs it',not r['result']['isError'] and r['result']['content'][0]['text']=='[]',r);p.stdin.close()
     pk=subprocess.Popen([B,'pick','--prompt','Which?'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True);pk.stdin.write('red\ngreen\n');pk.stdin.close();a=c.until(lambda v:v.get('key')=='asks' and v['value'] and v['value'][0]['options'])['value'][0]
     x.put(id=4,op='call',action='dot.answer',args={'id':a['id'],'choice':1},**{'from':'person'});x.get();ok('pick',pk.stdout.read().strip()=='green')
     # config

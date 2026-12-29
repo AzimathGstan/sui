@@ -38,6 +38,8 @@ Built last, asked for by the user on 2026-12-28 and running on their first compu
 20. Known, not fixed: about one in 200 very fast drags of the dot (across the screen in 90 ms) stops on the way when the computer is busy (`drag_test`). Older builds do it too.
 21. The z of a sleeping avatar rise and fade in a loop (`Mon::snore`, `zzz_test`).
 22. On a wide monitor the dot vanished on its way from the wallpaper back to the edge, because the surface of the workspace fan ended before its home place. The surface now covers that too (`back_test`, which needs `numpy`, `ffmpeg` and `wf-recorder`).
+23. Two reports from the public issue list (2026-12-29), both true and fixed. Agents could read an open password prompt through `get_state` (not the password): `PRIVATE` in `src/daemon.rs` now keeps `unlock` and `asks` from them, while scripts still see both. Approval questions showed raw ids: `wish` and `look_up` find the names, checked by `agent_test`.
+24. Which local agent could answer at the dot (measured on 2026-12-29, one short question, first word and peak memory): Claude Haiku 5.5 started with `--safe-mode`, no tools and a prompt of its own 1.3 s and 160 MB; the same with a normal start 1.8 s and 850 MB; Codex gpt-6-luna without extras 3.0 s and 155 MB; agy with Gemini Helium 3.3 s and 355 MB; opencode 5.1 s and 400 MB. Recommended: the first, started for each question. The user has not decided yet, and nothing is built.
 
 Before that, on 2026-12-26: the cats react (microphone, camera, and the headphones we added), the battery is the background of the Wi-Fi row with a coloured edge on the avatar, and the dot goes to the right side first.
 

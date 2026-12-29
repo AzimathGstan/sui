@@ -107,7 +107,7 @@ printf 'red\ngreen\nblue\n' | sui pick --prompt 'Which colour?'
 
 Everyday things, like changing the volume or opening a program, just happen. Closing a window, reading your clipboard, joining a network or shutting down wait for your answer at the dot, and no answer means no. What was done, and by whom, is written to `~/.local/state/sui/actions.log`.
 
-Know the limits. Agents can read window titles and messages without asking, but never password prompts. And the questions only hold back an agent that uses `sui mcp`: one that may also run any command on your computer can go around them.
+Know the limits. Agents can read window titles and messages without asking, but never password prompts, nor what sui asks you about other agents. And the questions only hold back an agent that uses `sui mcp`: one that may also run any command on your computer can go around them.
 
 ## Locking
 

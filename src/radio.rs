@@ -133,6 +133,8 @@ fn things(c: &Connection) -> Result<(Vec<(Path<'static>, bool)>, Vec<(Path<'stat
     Ok((radios, l.into_iter().map(|x| (x.1, x.2)).collect()))
 }
 pub fn devices(c: &Connection) -> Result<Value, String> { Ok(json!(things(c)?.1.into_iter().map(|x| x.1).collect::<Vec<_>>())) }
+/// One device that `pair` would find, by its address.
+pub fn device(address: &str) -> Result<Value, String> { devices(&connect(BusType::System).ok_or("no system bus")?)?.as_array().and_then(|l| l.iter().find(|d| d["address"].as_str().is_some_and(|a| a.eq_ignore_ascii_case(address))).cloned()).ok_or("out of range".into()) }
 /// Looking around keeps the radio busy, so whoever starts this must also stop it.
 pub fn search(c: &Connection, on: bool) {
     let Ok((radios, _)) = things(c) else { return };
