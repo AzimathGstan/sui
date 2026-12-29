@@ -44,6 +44,17 @@ pub fn hits(q: &str, apps: &[App], st: &serde_json::Map<String, Value>, talking:
     let low = q.trim().to_lowercase();
     let typed: Vec<&str> = low.split_whitespace().collect();
     if typed.is_empty() { return vec![]; }
+    // "Set the volume to 30" and "open firefox" mean the same as without the small words. As they stand they are tried first.
+    if ["open", "launch", "start", "run", "show", "set"].contains(&typed[0]) {
+        let short: Vec<&str> = typed[1..].iter().copied().filter(|t| !["the", "my", "me", "to", "at", "please", "for"].contains(t)).collect();
+        let found = |l: &[Hit]| l.iter().any(|h| !["web.search", ":ask"].contains(&&*h.act));
+        if !short.is_empty() && short.len() < 4 && !short.contains(&typed[0]) && !found(&find(q, apps, st, talking)) { let l = find(&short.join(" "), apps, st, talking); if found(&l) { return l; } }
+    }
+    find(q, apps, st, talking)
+}
+fn find(q: &str, apps: &[App], st: &serde_json::Map<String, Value>, talking: bool) -> Vec<Hit> {
+    let low = q.trim().to_lowercase();
+    let typed: Vec<&str> = low.split_whitespace().collect();
     let num = low.split(|c: char| !c.is_ascii_digit()).find_map(|d| d.parse::<i64>().ok());
     let bare: Vec<&str> = typed.iter().map(|t| t.trim_matches(|c: char| c.is_ascii_digit() || c == '%')).filter(|t| !t.is_empty()).collect();
     let mut all: Vec<(usize, Hit)> = apps.iter().filter_map(|a| Some((score(&a.name, &a.words, &typed)?, Hit { icon: a.icon.clone(), ask: format!("Open {}?", a.name), done: "Opening it.".into(), act: "app.launch".into(), args: json!({ "id": a.id }), closes: true }))).collect();
@@ -110,6 +121,9 @@ mod tests {
         let more = vec![app("Shutter", ""), app("kitty", "terminal emulator")];
         assert_eq!(hits("ter", &more, &st, false)[0].args["id"], "kitty");
         assert_eq!(hits("volume 65", &apps, &st, false)[0].args["level"], 65);
+        assert_eq!(hits("set the volume to 30", &apps, &st, false)[0].args["level"], 30);
+        assert_eq!(hits("open firefox for me", &apps, &st, false)[0].args["id"], "firefox");
+        assert_eq!((hits("set theory", &apps, &st, false)[0].act.as_str(), hits("open", &apps, &st, false).len()), ("web.search", 1));
         assert_eq!(hits("vol", &apps, &st, false)[0].act, ":vol");
         assert_eq!(hits("workspace 3", &apps, &st, false)[0].args["number"], 3);
         assert_eq!(hits("zzz é", &apps, &st, false)[0].act, "web.search");

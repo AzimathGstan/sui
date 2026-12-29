@@ -53,7 +53,7 @@ const TURN: f64 = 360.0 / 14.0;
 const GAP: f64 = 0.24;
 fn outer(i: f64) -> f64 { (i - 4.5) * 10.4 }
 
-pub struct Piece { pub id: String, pub look: Look, pub sprite: Option<Sprite>, key: (Option<usize>, u32, u32, bool), pub live: bool, side: f64, pub s: [Spring; 4], wait: f64, new: bool, /// Its place in a list, and where it goes when the list turns it away.
+pub struct Piece { pub id: String, pub look: Look, pub sprite: Option<Sprite>, key: (Option<usize>, u32, u32, bool, i32), pub live: bool, side: f64, pub s: [Spring; 4], wait: f64, new: bool, /// Its place in a list, and where it goes when the list turns it away.
     idx: usize, out: Option<[f64; 3]> }
 
 /// `Net`, `Blue` and `Msg` are fans of their own: networks, devices, messages. `One` is a whole message, `Pass` asks for a password,
@@ -347,8 +347,8 @@ impl Mon {
         let q = self.q.trim().to_string();
         if self.open && matches!(self.mode, Fan | Chat) { self.mode = if self.q.is_empty() && self.talk.is_empty() && self.pre.is_empty() { Fan } else { Chat }; }
         let cw = self.width(e);
-        let say = |items: Vec<Item>, wide: bool| Look { shape: Shape::Say, items, width: wide.then_some(cw), max: cw, tail: 0, lit: false };
-        let mine = |items: Vec<Item>, wide: bool| Look { shape: Shape::Mine, items, width: wide.then_some(cw), max: cw, tail: 0, lit: false };
+        let say = |items: Vec<Item>, wide: bool| Look { shape: Shape::Say, items, width: wide.then_some(cw), max: cw, tail: 0, lit: false, up: 0 };
+        let mine = |items: Vec<Item>, wide: bool| Look { shape: Shape::Mine, items, width: wide.then_some(cw), max: cw, tail: 0, lit: false, up: 0 };
         self.hits.clear();
         if self.open || self.peek { match self.mode {
             Fan => l = self.blades(e),
@@ -438,7 +438,7 @@ impl Mon {
         } }
         let mut old = std::mem::take(&mut self.pieces);
         for (id, mut look) in l {
-            let mut p = match old.iter().position(|p| p.id == id) { Some(i) => old.remove(i), None => Piece { id, look: look.clone(), sprite: None, key: (None, 0, 0, false), live: true, side: -1.0, s: Default::default(), wait: 0.0, new: true, idx: 0, out: None } };
+            let mut p = match old.iter().position(|p| p.id == id) { Some(i) => old.remove(i), None => Piece { id, look: look.clone(), sprite: None, key: (None, 0, 0, false, 0), live: true, side: -1.0, s: Default::default(), wait: 0.0, new: true, idx: 0, out: None } };
             look.tail = p.look.tail;
             if p.look != look { p.look = look; p.sprite = None; }
             // A piece that was folding away and is wanted again turns around where it is.
@@ -615,8 +615,10 @@ impl Mon {
         let mut ic = e.icons.borrow_mut();
         // With the keyboard the blade gets a frame too, because there is no pointer to show the way.
         let framed = self.keyed && hover.is_some();
-        let key = (hover, e.theme.age * 2 + framed as u32, ic.age, runs);
-        if p.sprite.is_none() || p.key != key { p.sprite = sprite(&if framed { Look { lit: true, ..p.look.clone() } } else { p.look.clone() }, &e.theme, &mut ic, hover, self.scale * if turned { 2.0 } else { 1.0 }, runs); p.key = key; }
+        // Tools and tray icons have no text to follow. They are easier to read upright, whichever way the blade leans.
+        let up = if matches!(&*p.id, "tools" | "tray") { -p.s[2].t.round() as i32 } else { 0 };
+        let key = (hover, e.theme.age * 2 + framed as u32, ic.age, runs, up);
+        if p.sprite.is_none() || p.key != key { p.sprite = sprite(&Look { lit: p.look.lit || framed, up, ..p.look.clone() }, &e.theme, &mut ic, hover, self.scale * if turned { 2.0 } else { 1.0 }, runs); p.key = key; }
     }
     /// The blade to read: the one under the pointer, or the chosen one in the middle of a list.
     fn facing(&self) -> Option<&Piece> {
@@ -1241,7 +1243,7 @@ fn short_date() -> String {
 pub fn today() -> i64 { let t = crate::ui::clock(); days(t.tm_year as i64 + 1900, t.tm_mon as i64 + 1, t.tm_mday as i64) }
 /// A time in a track: 3:07, or 1:02:09.
 fn span(s: f64) -> String { let s = s.max(0.0) as u64; if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
-fn pill(items: Vec<Item>, max: f64) -> Look { Look { shape: Shape::Pill, items, width: None, max, tail: 0, lit: false } }
+fn pill(items: Vec<Item>, max: f64) -> Look { Look { shape: Shape::Pill, items, width: None, max, tail: 0, lit: false, up: 0 } }
 fn notes(e: &Env) -> &[Value] { e.st["notifications"]["list"].as_array().map_or(&[], |a| a) }
 /// The card of a password: what it is for, and a lock that looks like the avatar.
 fn lock(e: &Env, text: String, what: String, bad: bool) -> Item { Item { at: bad as usize, ..Item::new(Kind::Text, if e.cat() { "@lockcat" } else { "@lock" }, text).note(what) } }

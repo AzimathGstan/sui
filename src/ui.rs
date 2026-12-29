@@ -52,7 +52,7 @@ impl Env {
     pub fn entry(&self, id: String, mut i: Item) -> (String, Look) {
         if self.busy.as_ref().is_some_and(|b| b.1 == id) { i.note = "Connecting\u{2026}".into(); i.alt.clear(); i.act = Some((":none".into(), Value::Null)); }
         else if let Some(t) = self.trouble.as_ref().filter(|t| t.0 == id) { i.note = t.1.clone(); i.warn = true; }
-        (id, Look { shape: Shape::Pill, items: vec![i], width: None, max: 170.0, tail: 0, lit: false })
+        (id, Look { shape: Shape::Pill, items: vec![i], width: None, max: 170.0, tail: 0, lit: false, up: 0 })
     }
     pub fn serial(&self) -> u32 { self.n.set(self.n.get() + 1); self.n.get() }
     pub fn later(&self, mon: u32, ms: u64, t: T) { self.cancel(mon, t); self.timers.borrow_mut().push((Instant::now() + Duration::from_millis(ms), mon, t)); }

@@ -19,5 +19,6 @@ typ('first one');key('Return');wait(lambda:len(log())==5);time.sleep(.2);typ('se
 w=sh(f'cat {T}/rst/sui/actions.log');ok('nothing that was said is written down','purr' not in w and 'long' not in w,w[-300:])
 s=socket.socket(socket.AF_UNIX);s.connect(T+'/r.sock');s.sendall(b'{"id":7,"op":"chat","text":"hello there"}\n');wait(lambda:len(log())==7);s.close();ok('who asked and left is not waited for',wait(lambda:not alive(log()[6]['pid']),1.0))
 for f in('eyes','cat','black_cat','curled_cat'): cfg(face=f);sh(S+' call dot.toggle');wait(fan);typ('hello you');time.sleep(.6);shot('p_'+f);key('Escape','Escape');closed();time.sleep(.3)
+cfg();n=len(log());sh(S+' call dot.toggle');wait(fan);typ('set the volume to 33');key('Return');ok('a plain request is done by sui itself',wait(lambda:lvl()==33) and len(log())==n,lvl());closed()
 cfg(chat='');ok('an empty name switches it off',get('chat') is False);n=len(log());W=lambda:open(T+'/opened.log').read() if os.path.exists(T+'/opened.log') else '';w=W();sh(S+' call dot.toggle');wait(fan);typ('zzz qqq');key('Return');time.sleep(.8);ok('then it is a web search as before',len(log())==n and wait(lambda:'zzz' in W()[len(w):]),W());closed()
 cfg()
