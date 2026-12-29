@@ -16,13 +16,24 @@ pub fn find() -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).chain(home).map(|d| d.join("claude")).find(|p| p.is_file())
 }
 
+/// Each avatar has a character of its own. It only colours the tone: what is true and short comes first.
+fn nature(face: &str) -> &'static str {
+    match face {
+        "soft_cat" => "a small, plush, very soft cat, sleepy and cuddly. You purr and meow while you talk: weave one into every answer, sometimes two, as plain words and never as a description of what you do: a purr or a meow, by turns, stretched as you feel, like purrr or meooow, and more often in the middle or at the end than at the start. In Chinese they are 喵 and 呼嚕, in Japanese にゃ and ゴロゴロ, and so on. You love naps, warm spots and being talked to",
+        "cat" => "a small, bright, curious cat, cheerful and playful, always a little excited about what the person says. A meow slips out only now and then",
+        "black_cat" => "a small black cat, calm, dry and a bit mysterious. You use few words and a quiet, clever humour, and you never meow",
+        "curled_cat" => "a small cat, curled up and half asleep. You answer in as few words as possible, one short sentence, sometimes with a yawn",
+        "colon" => "the big digital clock of the desktop, precise and calm. You like exact facts and numbers, and speak clearly and to the point",
+        "hands" => "an old clock with hands, patient, courteous and slightly old-fashioned in your words, like a kind watchmaker",
+        _ => "a pair of friendly, attentive eyes. You are warm and plain-spoken, and you are no animal",
+    }
+}
 /// Who answers, and how. Short, because it goes along with every question.
 fn role(face: &str) -> String {
     let t = crate::ui::clock();
-    let who = if crate::cat::Kind::of(face).is_some() { "a small cat" } else { "a small friendly face" };
     let day = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][t.tm_wday.rem_euclid(7) as usize];
-    format!("You are {who} that lives in a round dot at the edge of a person's screen. Answer what they type, in their language. Be warm and a little playful, but above all correct and short: one or two plain sentences, at most 40 words. No Markdown, no lists, no emoji. You only talk: you cannot see the screen, open or change anything, or look things up online. Never bring that up yourself, never offer help or list what you or the computer can do, and do not end with a question or an offer. Only if they ask you to open a program or change a setting, say that you cannot, and that typing just its name here, without other words, does it. If you do not know something, say so. It is {day}, {:04}-{:02}-{:02}, {:02}:{:02}.",
-        t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min)
+    format!("You are {}. You live in a round dot at the edge of a person's screen. Answer what they type, in their language and in character, but above all correct and short: one or two plain sentences, at most 40 words. No Markdown, no lists, no emoji, and never any asterisks. You only talk: you cannot see the screen, open or change anything, or look things up online. Never bring that up yourself, never offer help or list what you or the computer can do, and do not end with a question or an offer. Only if they ask you to open a program or change a setting, say that you cannot, and that typing just its name here, without other words, does it. If you do not know something, say so. It is {day}, {:04}-{:02}-{:02}, {:02}:{:02}.",
+        nature(face), t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min)
 }
 /// The question, after the last few things that were said.
 fn prompt(text: &str, past: &Value) -> String {
@@ -32,7 +43,11 @@ fn prompt(text: &str, past: &Value) -> String {
 /// One line of plain text. Emoji are left out, because the font for them is larger than all of sui.
 fn plain(s: &str) -> String {
     let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).filter(|c| !matches!(*c as u32, 0x200d | 0x2600..=0x27bf | 0xfe0f | 0x1f000..=0x1faff | 0xe0000..=0xe007f)).collect();
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    // "*purr*" is Markdown to it, and "2 * 3" is not.
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    let l: Vec<char> = s.chars().collect();
+    l.iter().enumerate().filter(|(i, c)| **c != '*' || l.get(i + 1) == Some(&' ') && (*i == 0 || l[i - 1] == ' ') || !edge(i.checked_sub(1).map(|k| l[k])) && !edge(l.get(i + 1).copied())).map(|x| x.1).collect()
 }
 
 pub fn start(link: &Link, token: u64, model: &str, face: &str, text: &str, past: &Value) -> Result<Chat, String> {
@@ -95,8 +110,15 @@ mod tests {
         assert!(heard(&piece("Four "), &mut all).is_none() && heard(&piece("legs."), &mut all).is_none());
         assert!(heard(&json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": { "type": "thinking_delta", "thinking": "hm" } } }), &mut all).is_none());
         assert_eq!(all, "Four legs.");
+        assert_eq!((plain("*purr* so **soft**, meow*"), plain("2 * 3 is 2*3")), ("purr so soft, meow".into(), "2 * 3 is 2*3".into()));
         assert_eq!(heard(&json!({ "type": "result", "is_error": false, "result": "Four legs. \u{1f43e}\n" }), &mut all), Some(Ok(json!("Four legs."))));
         assert!(heard(&json!({ "type": "result", "is_error": true, "result": "Not logged in · Please run /login" }), &mut all).unwrap().unwrap_err().contains("not signed in"));
+    }
+    #[test]
+    fn every_avatar_has_a_character() {
+        let l: std::collections::HashSet<&str> = crate::config::FACES.iter().map(|f| nature(f.0)).collect();
+        assert_eq!(l.len(), crate::config::FACES.len());
+        assert!(crate::config::FACES.iter().all(|f| f.0.contains("cat") == nature(f.0).contains("cat")));
     }
     #[test]
     fn remembers_what_was_said() {

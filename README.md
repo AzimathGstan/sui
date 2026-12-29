@@ -111,7 +111,7 @@ Know the limits. Agents can read window titles and messages without asking, but 
 
 ## Asking the cat
 
-This is an experiment, and only on the branch `nightly-llm`. If you have [Claude Code](https://claude.com/claude-code) and are signed in, type a question at the dot and press Enter. Anything that is not a program or a command goes to Claude Haiku, and the avatar answers in a sentence or two, after about a second. Web search is one line below.
+This is an experiment, and only on the branch `nightly-llm`. If you have [Claude Code](https://claude.com/claude-code) and are signed in, type a question at the dot and press Enter. Anything that is not a program or a command goes to Claude Haiku, and the avatar answers in a sentence or two, after about a second. Each one has its own character: the soft cat purrs, the black cat is dry, the clock is exact. Web search is one line below.
 
 It can only talk. It has no tools, sees neither your screen nor your files, and its process ends with each answer (about 155 MB for two seconds, then nothing). sui writes nothing of it down, but what you type goes to Anthropic and counts toward your plan. `"chat": ""` in the settings switches it off.
 
