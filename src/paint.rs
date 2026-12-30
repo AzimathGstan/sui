@@ -202,7 +202,8 @@ impl Item {
 pub enum Shape { Pill, Say, Mine }
 /// Everything needed to draw one piece. Two equal looks give the same picture, so it is only drawn when this changes.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Look { pub shape: Shape, pub items: Vec<Item>, pub width: Option<f64>, pub max: f64, pub tail: usize, pub lit: bool }
+pub struct Look { pub shape: Shape, pub items: Vec<Item>, pub width: Option<f64>, pub max: f64, pub tail: usize, pub lit: bool, /// By how many degrees small icons are turned, so that they stand upright on a blade that leans.
+    pub up: i32 }
 /// `over` is how much of its longest line does not fit. With `runs` those lines are left out of the picture, to be moved through it.
 pub struct Sprite { pub img: ImageSurface, pub w: f64, pub h: f64, pub k: f64, pub hits: Vec<([f64; 4], usize)>, pub over: f64, pub runs: Vec<Run> }
 /// A line that is too long for its blade: all of it as a picture, where its window is, and how much of it does not fit.
@@ -344,7 +345,12 @@ fn compose(cr: &Context, look: &Look, t: &Theme, ic: &mut Icons, hover: Option<u
             if keys {
                 let on = i.kind == Kind::KeyOn;
                 if draw && (on || hover == Some(n)) { round(cr, x, 3.0, 32.0, 30.0, [15.0; 4]); ink(cr, if on { t.ink } else { t.hover }); let _ = cr.fill(); }
-                if draw { icon(cr, ic, &i.icon, x + 16.0, 18.0, 17.0, if on { t.solid } else { t.ink }); }
+                if draw {
+                    let _ = cr.save();
+                    cr.translate(x + 16.0, 18.0); cr.rotate((look.up as f64).to_radians());
+                    icon(cr, ic, &i.icon, 0.0, 0.0, 17.0, if on { t.solid } else { t.ink });
+                    let _ = cr.restore();
+                }
                 hits.push(([x, 0.0, 32.0, 36.0], n));
                 x += 33.0;
                 continue;

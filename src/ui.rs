@@ -52,7 +52,7 @@ impl Env {
     pub fn entry(&self, id: String, mut i: Item) -> (String, Look) {
         if self.busy.as_ref().is_some_and(|b| b.1 == id) { i.note = "Connecting\u{2026}".into(); i.alt.clear(); i.act = Some((":none".into(), Value::Null)); }
         else if let Some(t) = self.trouble.as_ref().filter(|t| t.0 == id) { i.note = t.1.clone(); i.warn = true; }
-        (id, Look { shape: Shape::Pill, items: vec![i], width: None, max: 170.0, tail: 0, lit: false })
+        (id, Look { shape: Shape::Pill, items: vec![i], width: None, max: 170.0, tail: 0, lit: false, up: 0 })
     }
     pub fn serial(&self) -> u32 { self.n.set(self.n.get() + 1); self.n.get() }
     pub fn later(&self, mon: u32, ms: u64, t: T) { self.cancel(mon, t); self.timers.borrow_mut().push((Instant::now() + Duration::from_millis(ms), mon, t)); }
@@ -111,7 +111,7 @@ const SPOTS: [&[(f64, f64)]; 2] = [&[(1., 0.), (1., 0.17), (1., 0.33), (1., 0.5)
 impl Ui {
     fn mon(&mut self, id: u32) -> Option<usize> { self.mons.iter().position(|m| m.id == id) }
     fn focused(&self) -> usize { self.mons.iter().position(|m| m.desk["focused"] == true).unwrap_or(0) }
-    fn redo(&mut self, i: usize) { let (m, e) = (&mut self.mons[i], &self.e); m.area(e); m.aim(e, 18.0); }
+    fn redo(&mut self, i: usize) { let (m, e) = (&mut self.mons[i], &self.e); m.area(e); m.aim(e, 18.0); if m.askew() { m.area(e); m.aim(e, 18.0); } }
 
     // The wall clock
     /// On a screen without windows the dot becomes large and sits on the wallpaper. It waits a moment, because a window often follows.
@@ -765,7 +765,7 @@ impl Ui {
             K::Left | K::Right | K::Up | K::Down if matches!(m.mode, Mode::Fan | Mode::One | Mode::Ask) => { let (x, y) = way(sym); m.choose(x, y, 0); self.redo(i) }
             K::Tab | K::ISO_Left_Tab | K::Up | K::Down if matches!(m.mode, Mode::Fan | Mode::One | Mode::Ask | Mode::Unlock) => { m.choose(0.0, 0.0, if matches!(sym, K::Tab | K::Down) { 1 } else { -1 }); self.redo(i) }
             // The first press only shows which one is chosen.
-            K::Up | K::Down | K::Tab | K::Left | K::Right if m.sub() => { m.step_by = if !m.lit { 0 } else if matches!(sym, K::Up | K::Left) { -1 } else { 1 }; m.lit = true; self.redo(i) }
+            K::Up | K::Down | K::Tab | K::Left | K::Right if m.sub() => { m.step_by = if !m.lit { 0 } else if matches!(sym, K::Up | K::Down) && m.upward() { if sym == K::Up { 1 } else { -1 } } else if matches!(sym, K::Up | K::Left) { -1 } else { 1 }; m.lit = true; self.redo(i) }
             K::Up | K::Down | K::Tab => {
                 let n = if m.mode == Mode::List { let low = m.q.trim().to_lowercase(); m.list.iter().filter(|l| low.split_whitespace().all(|w| l.1.to_lowercase().contains(w))).count() } else { m.hits.len() };
                 if n > 0 { m.sel = if sym == K::Up { (m.sel + n - 1) % n } else { (m.sel + 1) % n }; self.redo(i) }
@@ -1305,7 +1305,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Ui {
                     // The wheel turns the fan: one notch, one blade.
                     let n = (s.ptr.wheel / 15.0).trunc();
                     s.ptr.wheel -= n * 15.0;
-                    if n != 0.0 { let m = &mut s.mons[i]; m.step_by = n as i64; m.lit = true; s.redo(i); }
+                    if n != 0.0 { let m = &mut s.mons[i]; m.step_by = if m.upward() { -n } else { n } as i64; m.lit = true; s.redo(i); }
                     return;
                 }
                 if s.mons[i].open && s.mons[i].mode == Mode::Cal {

@@ -53,7 +53,7 @@ const TURN: f64 = 360.0 / 14.0;
 const GAP: f64 = 0.24;
 fn outer(i: f64) -> f64 { (i - 4.5) * 10.4 }
 
-pub struct Piece { pub id: String, pub look: Look, pub sprite: Option<Sprite>, key: (Option<usize>, u32, u32, bool), pub live: bool, side: f64, pub s: [Spring; 4], wait: f64, new: bool, /// Its place in a list, and where it goes when the list turns it away.
+pub struct Piece { pub id: String, pub look: Look, pub sprite: Option<Sprite>, key: (Option<usize>, u32, u32, bool, i32), pub live: bool, side: f64, pub s: [Spring; 4], wait: f64, new: bool, /// Its place in a list, and where it goes when the list turns it away.
     idx: usize, out: Option<[f64; 3]> }
 
 /// `Net`, `Blue` and `Msg` are fans of their own: networks, devices, messages. `One` is a whole message, `Pass` asks for a password,
@@ -88,7 +88,8 @@ pub struct Mon {
     pub oops: &'static str, /// How long the dot still shakes its head, in seconds.
     shake: f64, /// For how long it has been asleep, up to the moment when all three z are out.
     nap: Option<Instant>, woke: Option<Instant>, zs: Option<(Surf, f64)>, sleepy: bool, /// Which way a list faces and how large it is, for as long as it is out. `spun` is how far it was just turned.
-    hold: Option<((Mode, usize, i32, i32), (f64, f64))>, spun: i64, /// Where in the track the knob is being dragged, from 0 to 1.
+    hold: Option<((Mode, usize, i32, i32), (f64, f64))>, spun: i64, /// The place of the chosen blade in a list fan, counted from the top.
+    lead: usize, /// Where in the track the knob is being dragged, from 0 to 1.
     pub seek: Option<f64>,
     /// The resting cat without its eyes, and what it was drawn for: side of the tail, avatar, theme, then scale, place and battery, and what it holds.
     coat: std::cell::RefCell<Option<((i32, cat::Kind, u32, [u64; 4], [f64; 3]), ImageSurface)>>,
@@ -99,7 +100,7 @@ pub struct Mon {
 impl Mon {
     pub fn new(id: u32, out: WlOutput) -> Self {
         Mon { id, out, name: String::new(), w: 0.0, h: 0.0, scale: 1.0, dot: None, fan: None, catch: None, wall: None, lock: None, air: vec![], wind: Default::default(), blew: None, still: false, read: (String::new(), Instant::now()), slide: false, org: (0.0, 0.0), s: [Spring::default(); N], om: 18.0, open: false, mode: Fan, flash: String::new(), sig: String::new(),
-            look: (0.0, 0.0), wide: 0.0, roll: false, turn: 0.0, peek: false, at: (1.0, 1.0), home: (1.0, 1.0), perch: false, sit: false, seat: None, hint: None, tick: false, first: None, oops: "", shake: 0.0, nap: None, woke: None, zs: None, sleepy: false, hold: None, spun: 0, mid: -0.75 * PI, dir: 1.0, g: 1.0, q: String::new(), cur: 0, pre: String::new(), sel: 0, hits: vec![], talk: vec![], list: vec![], prompt: String::new(), mid_at: 0, mid_id: String::new(), lit: false, step_by: 0, who: String::new(), one: 0, day: 0, tones: 0, away: false, keyed: false, seek: None,
+            look: (0.0, 0.0), wide: 0.0, roll: false, turn: 0.0, peek: false, at: (1.0, 1.0), home: (1.0, 1.0), perch: false, sit: false, seat: None, hint: None, tick: false, first: None, oops: "", shake: 0.0, nap: None, woke: None, zs: None, sleepy: false, hold: None, spun: 0, lead: 0, mid: -0.75 * PI, dir: 1.0, g: 1.0, q: String::new(), cur: 0, pre: String::new(), sel: 0, hits: vec![], talk: vec![], list: vec![], prompt: String::new(), mid_at: 0, mid_id: String::new(), lit: false, step_by: 0, who: String::new(), one: 0, day: 0, tones: 0, away: false, keyed: false, seek: None,
             coat: Default::default(), pieces: vec![], desk: Value::Null, full: false, hover: Hover::None, over: false, drag: false, held: false, dial: false, dirty: false, waiting: false, run: false, last: Instant::now(), posted: (i32::MIN, 0), drawn: (vec![], String::new(), 0), scan: None, moved: None, frames: 0, cost: 0.0 }
     }
     pub fn centre(&self, p: (f64, f64)) -> (f64, f64) { let m = if self.full && !self.open { 17.0 } else { EDGE }; (m + p.0 * (self.w - 2.0 * m), m + p.1 * (self.h - 2.0 * m)) }
@@ -163,6 +164,16 @@ impl Mon {
         match self.sig.as_str() { "msg" => format!("{} new", e.unread.len().max(1)), "ask" => "Allow?".into(), "pick" => "Choose".into(), _ => { let t = crate::ui::clock(); format!("{:02}:{:02}", t.tm_hour, t.tm_min) } }
     }
 
+    /// Which way the fan opens from a place, as -1, 0 or 1 across and down.
+    fn faces(&self, (cx, cy): (f64, f64)) -> (f64, f64) {
+        let (w, h) = (self.w, self.h);
+        let n = if self.roll { 136.0 } else { 168.0 };
+        let (l, r, u, d) = (cx > n, w - cx > n, cy > n, h - cy > n);
+        // With room on both sides it still opens into the screen, unless it is near the middle.
+        let hx = if l && r && (cx / w - 0.5).abs() < 0.15 { 0.0 } else if l && (cx > w / 2.0 || !r) { -1.0 } else { 1.0 };
+        let vy: f64 = if u && d && hx != 0.0 { 0.0 } else if u || cy > h / 2.0 { -1.0 } else { 1.0 };
+        (hx, vy)
+    }
     /// Decides where every moving part should end up. The springs do the rest.
     pub fn aim(&mut self, e: &Env, om: f64) {
         if om > 0.0 { self.om = om; }
@@ -211,11 +222,7 @@ impl Mon {
         self.s[P5].t = on(cal);
         self.s[M].t = ((self.active() - 1) % 10) as f64;
         // The fan faces whichever way has room: a quarter from a corner, a half from an edge.
-        let n = if self.roll { 136.0 } else { 168.0 };
-        let (l, r, u, d) = (cx > n, w - cx > n, cy > n, h - cy > n);
-        // With room on both sides it still opens into the screen, unless it is near the middle.
-        let hx = if l && r && (cx / w - 0.5).abs() < 0.15 { 0.0 } else if l && (cx > w / 2.0 || !r) { -1.0 } else { 1.0 };
-        let vy: f64 = if u && d && hx != 0.0 { 0.0 } else if u || cy > h / 2.0 { -1.0 } else { 1.0 };
+        let (hx, vy) = self.faces((cx, cy));
         if self.roll || shown { self.mid = vy.atan2(hx); self.g = 1.0; self.dir = flip(self.mid); }
         if shown {
             let live: Vec<usize> = (0..self.pieces.len()).filter(|i| self.pieces[*i].live).collect();
@@ -281,13 +288,13 @@ impl Mon {
             } else if !live.is_empty() {
                 // Face the roomiest way. If the blades would leave the screen, try other directions, then a slightly smaller fan.
                 let (r0, step, arc) = match self.mode { Fan => (171.0, 16.5f64.min(87.0 / (live.len() as f64 - 1.0).max(1.0)) * DEG, WIDE + 6.0), Msg => (138.0, 22.5 * DEG, 104.0), Clip => (150.0, 20.0 * DEG, 104.0), Media => if self.has_dial(e) { (171.0, 18.0 * DEG, WIDE + 12.0) } else { (132.0, 23.0 * DEG, 104.0) }, _ => (124.0, 18.5 * DEG, 104.0) };
-                // In a list the chosen blade is the middle one, and a little larger.
-                let (list, mid) = (self.sub(), if self.sub() { ((live.len() - 1) / 2) as f64 } else { (live.len() as f64 - 1.0) / 2.0 });
-                let big = |i: usize| if !list { 1.0 } else if i as f64 == mid { 1.15 } else { 0.95 };
+                // In a list the chosen blade is the one that lies most level, and a little larger.
+                let (list, mid, lead) = (self.sub(), if self.sub() { ((live.len() - 1) / 2) as f64 } else { (live.len() as f64 - 1.0) / 2.0 }, self.lead.min(live.len() - 1));
+                let big = |i: usize| if !list { 1.0 } else if i == lead { 1.15 } else { 0.95 };
                 let grow = |i: usize| 0.35 + 0.65 * big(i);
                 let sizes: Vec<(f64, f64)> = live.iter().enumerate().map(|(n, i)| { let s = size(&self.pieces[*i]); (s.0 * grow(n), s.1 * grow(n)) }).collect();
                 // Lists run from top to bottom, so that the arrow keys go where they point.
-                let way = |a: f64| if list && a.cos().abs() > 0.01 { a.cos().signum() } else { flip(a) };
+                let way = |a: f64| if list { down(a) } else { flip(a) };
                 let at = |mid_a: f64, i: usize| mid_a + way(mid_a) * (i as f64 - mid) * step;
                 let inside = |a: f64, q: f64, off: f64| { let (x, y) = (cx + a.cos() * q - a.sin() * off, cy + a.sin() * q + a.cos() * off); x > 7.0 && x < w - 7.0 && y > 7.0 && y < h - 7.0 };
                 let fits = |mid: f64, g: f64| [-47.0, 0.0, 47.0].iter().all(|a| inside(mid + a * DEG, arc * g, 0.0)) && sizes.iter().enumerate().all(|(i, s)| { let a = at(mid, i); [-0.5, 0.5].iter().all(|o| inside(a, r0 * g, o * s.1 * g) && inside(a, (r0 + s.0) * g, o * s.1 * g)) });
@@ -344,8 +351,8 @@ impl Mon {
         let q = self.q.trim().to_string();
         if self.open && matches!(self.mode, Fan | Chat) { self.mode = if self.q.is_empty() && self.talk.is_empty() && self.pre.is_empty() { Fan } else { Chat }; }
         let cw = self.width(e);
-        let say = |items: Vec<Item>, wide: bool| Look { shape: Shape::Say, items, width: wide.then_some(cw), max: cw, tail: 0, lit: false };
-        let mine = |items: Vec<Item>, wide: bool| Look { shape: Shape::Mine, items, width: wide.then_some(cw), max: cw, tail: 0, lit: false };
+        let say = |items: Vec<Item>, wide: bool| Look { shape: Shape::Say, items, width: wide.then_some(cw), max: cw, tail: 0, lit: false, up: 0 };
+        let mine = |items: Vec<Item>, wide: bool| Look { shape: Shape::Mine, items, width: wide.then_some(cw), max: cw, tail: 0, lit: false, up: 0 };
         self.hits.clear();
         if self.open || self.peek { match self.mode {
             Fan => l = self.blades(e),
@@ -435,7 +442,7 @@ impl Mon {
         } }
         let mut old = std::mem::take(&mut self.pieces);
         for (id, mut look) in l {
-            let mut p = match old.iter().position(|p| p.id == id) { Some(i) => old.remove(i), None => Piece { id, look: look.clone(), sprite: None, key: (None, 0, 0, false), live: true, side: -1.0, s: Default::default(), wait: 0.0, new: true, idx: 0, out: None } };
+            let mut p = match old.iter().position(|p| p.id == id) { Some(i) => old.remove(i), None => Piece { id, look: look.clone(), sprite: None, key: (None, 0, 0, false, 0), live: true, side: -1.0, s: Default::default(), wait: 0.0, new: true, idx: 0, out: None } };
             look.tail = p.look.tail;
             if p.look != look { p.look = look; p.sprite = None; }
             // A piece that was folding away and is wanted again turns around where it is.
@@ -452,8 +459,19 @@ impl Mon {
         i.at = a.len();
         i
     }
-    /// A list fan is a wheel. The chosen blade is always in the middle, and the list turns around it, its end meeting its start.
-    /// `start` is the middle one until somebody turns it. The first `items` after `skip` are counted at the dot.
+    /// The place in a list of `n` blades that lies most level when the fan faces `mid`, because that is the easiest one to read: the highest
+    /// one in an upper corner, the lowest one in a lower corner, the middle one at the side.
+    fn level(&self, n: usize, mid: f64) -> usize {
+        let (step, half) = (match self.mode { Msg => 22.5, Clip => 20.0, _ => 18.5 } * DEG, (n.saturating_sub(1) / 2) as f64);
+        let lean = |i: usize| (((mid + down(mid) * (i as f64 - half) * step).sin().abs() * 50.0).round() as i64, (i as f64 - half).abs() as i64);
+        (0..n).min_by_key(|i| lean(*i)).unwrap_or(0)
+    }
+    /// From the lowest blade the list goes on upward, so there the way up is the way on.
+    pub fn upward(&self) -> bool { self.sub() && 2 * self.lead + 1 > self.pieces.iter().filter(|p| p.live).count() }
+    /// The fan had to face another way than expected, so another blade is the level one now.
+    pub fn askew(&self) -> bool { self.open && self.sub() && self.lead != self.level(self.pieces.iter().filter(|p| p.live).count(), self.mid) }
+    /// A list fan is a wheel. The chosen blade stays in its place, the level one, and the list turns through it, its end meeting its start.
+    /// `start` is the chosen one until somebody turns it. The first `items` after `skip` are counted at the dot.
     fn wheel(&mut self, mut all: Vec<(String, Look)>, start: usize, skip: usize, items: usize) -> Vec<(String, Look)> {
         let n = all.len();
         let found = all.iter().position(|x| x.0 == self.mid_id);
@@ -466,9 +484,13 @@ impl Mon {
         self.mid_at = at;
         let show = n.min(self.room());
         self.flash = if n > show && (skip..skip + items).contains(&at) { format!("{}/{items}", at - skip + 1) } else { String::new() };
-        all.rotate_left((at + n - (show - 1) / 2) % n);
-        all.truncate(show);
-        all
+        let (hx, vy) = self.faces(self.centre(self.at));
+        self.lead = self.level(show, self.hold.filter(|h| h.0.0 == self.mode).map_or(vy.atan2(hx), |h| h.1.0));
+        let up = 2 * self.lead + 1 > show;
+        // From here on places count from the top. On the way up a step on moves the blades down, not up.
+        if up { self.spun = -self.spun; }
+        let mut all: Vec<_> = all.into_iter().map(Some).collect();
+        (0..show).map(|k| { let far = (k as i64 - self.lead as i64) * if up { -1 } else { 1 }; all[(at as i64 + far).rem_euclid(n as i64) as usize].take().unwrap() }).collect()
     }
     /// How many blades of a list are out: seven at an edge, five in a corner and near one, where seven would only fit when small.
     fn room(&self) -> usize {
@@ -612,14 +634,15 @@ impl Mon {
         let mut ic = e.icons.borrow_mut();
         // With the keyboard the blade gets a frame too, because there is no pointer to show the way.
         let framed = self.keyed && hover.is_some();
-        let key = (hover, e.theme.age * 2 + framed as u32, ic.age, runs);
-        if p.sprite.is_none() || p.key != key { p.sprite = sprite(&if framed { Look { lit: true, ..p.look.clone() } } else { p.look.clone() }, &e.theme, &mut ic, hover, self.scale * if turned { 2.0 } else { 1.0 }, runs); p.key = key; }
+        // Tools and tray icons have no text to follow. They are easier to read upright, whichever way the blade leans.
+        let up = if matches!(&*p.id, "tools" | "tray") { -p.s[2].t.round() as i32 } else { 0 };
+        let key = (hover, e.theme.age * 2 + framed as u32, ic.age, runs, up);
+        if p.sprite.is_none() || p.key != key { p.sprite = sprite(&Look { lit: p.look.lit || framed, up, ..p.look.clone() }, &e.theme, &mut ic, hover, self.scale * if turned { 2.0 } else { 1.0 }, runs); p.key = key; }
     }
     /// The blade to read: the one under the pointer, or the chosen one in the middle of a list.
     fn facing(&self) -> Option<&Piece> {
         if !self.open { return None; }
-        let mid = self.pieces.iter().filter(|p| p.live).count().saturating_sub(1) / 2;
-        let p = match &self.hover { Hover::Piece(id, _) => self.pieces.iter().find(|p| p.live && p.id == *id), _ => self.pieces.iter().find(|p| self.sub() && p.live && p.idx == mid) };
+        let p = match &self.hover { Hover::Piece(id, _) => self.pieces.iter().find(|p| p.live && p.id == *id), _ => self.pieces.iter().find(|p| self.sub() && p.live && p.idx == self.lead) };
         p.filter(|p| p.look.shape == Shape::Pill)
     }
     /// The part of the fan's surface that a blade covers, turned as it is.
@@ -1220,6 +1243,8 @@ impl Mon {
     pub fn look_turn(&mut self, landed: bool) { let (c, n) = (self.mid.cos(), self.mid.sin()); let k = self.dir * self.turn; self.look = if landed { (c * 4.5, n * 3.0) } else { (-n * k * 4.5, c * k * 3.0) }; }
 }
 /// Which way round to lay things out, so that they read from top to bottom or left to right.
+/// The way around in which a list runs from top to bottom.
+fn down(a: f64) -> f64 { if a.cos().abs() > 0.01 { a.cos().signum() } else { flip(a) } }
 fn flip(a: f64) -> f64 { if a.sin() > 0.01 || (a.sin().abs() < 0.01 && a.cos() < 0.0) { -1.0 } else { 1.0 } }
 
 /// Today as "Mon, 28 Dec", which nobody can read as another day.
@@ -1231,7 +1256,7 @@ fn short_date() -> String {
 pub fn today() -> i64 { let t = crate::ui::clock(); days(t.tm_year as i64 + 1900, t.tm_mon as i64 + 1, t.tm_mday as i64) }
 /// A time in a track: 3:07, or 1:02:09.
 fn span(s: f64) -> String { let s = s.max(0.0) as u64; if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
-fn pill(items: Vec<Item>, max: f64) -> Look { Look { shape: Shape::Pill, items, width: None, max, tail: 0, lit: false } }
+fn pill(items: Vec<Item>, max: f64) -> Look { Look { shape: Shape::Pill, items, width: None, max, tail: 0, lit: false, up: 0 } }
 fn notes(e: &Env) -> &[Value] { e.st["notifications"]["list"].as_array().map_or(&[], |a| a) }
 /// The card of a password: what it is for, and a lock that looks like the avatar.
 fn lock(e: &Env, text: String, what: String, bad: bool) -> Item { Item { at: bad as usize, ..Item::new(Kind::Text, if e.cat() { "@lockcat" } else { "@lock" }, text).note(what) } }

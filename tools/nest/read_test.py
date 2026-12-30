@@ -9,8 +9,9 @@ for a,b in (('Short','fits'),('Another one','The second message is also far too 
 time.sleep(.4);closed();time.sleep(.3);x0,y0=dot();vp('m',x0+30,y0+30,'w',40,'d','g',1244,400,160,'u','m',300,640);time.sleep(.6)
 B=(850,360,300,80);O=(850,440,360,200)
 def cut(b): sh(f"grim -g '{b[0]},{b[1]} {b[2]}x{b[3]}' {T}/rd.png");return sh(f'magick {T}/rd.png -depth 8 rgb:- | md5sum')
-sh(S+' call dot.open --what messages');wait(fan);t0=time.time();time.sleep(.75);a,o=cut(B),cut(O);shot('r0');m0=mem()
-ok('it waits a moment',cut(B)==a);ok('then the long lines move',wait(lambda:cut(B)!=a,1.5));c,t=cpu(),time.time();time.sleep(1.5);shot('r1');l=len({cut(B) for _ in range(6)});ok('and keep moving',l>4,l);c=(cpu()-c)/(time.time()-t)*100
+sh(S+' call dot.open --what messages');wait(fan);t0=time.time();time.sleep(.55);a=cut(B);again=cut(B);o=cut(O);shot('r0');m0=mem()
+# The blade rests after about 0.55 s, and the text sets off at 0.95 s, so both looks have to be in between.
+ok('it waits a moment',again==a);ok('then the long lines move',wait(lambda:cut(B)!=a,1.5));c,t=cpu(),time.time();time.sleep(1.5);shot('r1');l=len({cut(B) for _ in range(9)});ok('and keep moving',l>4,l);c=(cpu()-c)/(time.time()-t)*100
 ok('the other blades stand still',cut(O)==o);print(f'     while it moves: {c:.1f}% of one core, memory {m0:.1f} -> {mem():.1f} MB')
 def still(s):
     p=None;e=time.time()+s

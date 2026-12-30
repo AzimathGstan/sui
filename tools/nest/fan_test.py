@@ -44,4 +44,21 @@ p0=at();sh(S+' call dot.toggle');wait(fan);time.sleep(.4);subprocess.run(['wtype
 for k in('Down','Down','Right'): subprocess.run(['wtype','-M','ctrl','-k',k,'-m','ctrl']);time.sleep(.35)
 closed();ok('and home again',at()==p0 and json.load(open(T+'/rst/sui/dot.json'))['T1']==[1.0,1.0],at())
 f.terminate();ok('still one of each running',len(sh(f'pgrep -f "{T}/sui-t (daemon|ui)"').split())==2)
+# The tray icon of the pretend program is a green square. It fills its own box only while it stands upright, whichever way its blade leans.
+if f.poll() is not None: f=bus(f"exec python3 {T}/fake.py {T}/fake.log '{T}/cover%20art.jpg'")
+wait(lambda:get('tray'),4)
+def upright(n):
+    vp('m',640,120);sh(S+' call dot.toggle');wait(fan);time.sleep(1.1);shot(n);closed();time.sleep(.6)
+    v=subprocess.run(['magick',f'{T}/{n}.png','-alpha','off','-depth','8','rgb:-'],capture_output=True).stdout;W=1280
+    g=[(i//3%W,i//3//W) for i in range(0,len(v),3) if abs(v[i]-64)<12 and abs(v[i+1]-192)<12 and abs(v[i+2]-96)<12]
+    if len(g)<60: return 0
+    x,y=zip(*g);return round(len(g)/((max(x)-min(x)+1)*(max(y)-min(y)+1)),2)
+u={}
+for n,x,y in(('u1',1244,764),('u2',36,764),('u3',1244,420),('u4',36,36)):
+    a=dot()
+    # A drag that goes nowhere would be a click.
+    if (a[0]+30,a[1]+30)!=(x,y): vp('m',a[0]+30,a[1]+30,'w',40,'d','g',x,y,160,'u');time.sleep(1.4)
+    u[n]=(dot(),upright(n))
+ok('the tray icon stands upright from every corner',all(v[1]>.9 for v in u.values()) and len({v[0] for v in u.values()})==4,u)
+f.terminate()
 print(f'{sum(R)}/{len(R)}')
